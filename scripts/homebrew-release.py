@@ -111,8 +111,7 @@ def stage(tag, tap, dist):
            for formula in formulae):
         return
     base = (dist / "base").read_text().strip()
-    paths = [f"Formula/{formula.name}" for formula in formulae]
-    if tap_git(tap, "diff", "--name-only", base, "HEAD", "--", *paths):
+    if tap_git(tap, "diff", "--name-only", base, "HEAD", "--", "Formula"):
         raise SystemExit("A formula changed in the tap after the build started")
     for formula in formulae:
         shutil.copyfile(formula, tap / "Formula" / formula.name)

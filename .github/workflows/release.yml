@@ -115,8 +115,15 @@ jobs:
         with:
           artifact-ids: ${{ needs.homebrew.outputs.artifact }}
           path: ${{ env.WORK }}/dist
-      - name: Check tap for changes
-        run: python3 scripts/homebrew-release.py stage "$TAG"
+      - name: Check tap before publishing
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          : "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN in the release-publish environment}"
+          python3 scripts/homebrew-release.py stage "$TAG"
+          git -C "$WORK/tap" -c credential.helper= \
+            -c 'credential.helper=!gh auth git-credential' push --dry-run origin HEAD:refs/heads/main
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -126,6 +133,5 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         shell: bash
         run: |
-          : "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN in the release-publish environment}"
           git -C "$WORK/tap" -c credential.helper= \
             -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
