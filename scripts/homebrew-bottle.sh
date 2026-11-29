@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+mode=$1
+tag=$2
+tap_name=mag7ster/gramwave
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_MAKE_JOBS=4
+test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
+git config --global --add safe.directory /work/tap/.git
+brew tap "$tap_name" file:///work/tap
+brew trust --tap "$tap_name"
+tap=$(brew --repository "$tap_name")
+
+if [[ "$mode" == build ]]; then
+  umask 077
+  config=$(mktemp)
+  trap 'rm -f "$config"' EXIT
+  cat > "$config"
+  umask 022
+
+  mkdir /dist/Formula
+  cd /dist
+  for name in gramwave-tdlib gramwave; do
+    formula="$tap_name/$name"
+    if grep -q '^  bottle do$' "$tap/Formula/$name.rb"; then
+      brew install "$formula"
+    else
+      HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG="$config" brew install --build-bottle "$formula"
+      brew bottle --no-rebuild --json \
+        --root-url="https://github.com/mag7ster/gramwave/releases/download/$tag" "$formula"
+      metadata=("$name"--*.bottle.json)
+      test "${#metadata[@]}" -eq 1
+      brew bottle --merge --write --no-commit "${metadata[0]}"
+      bottle=$(jq -e 'to_entries | if length == 1 then .[0].value.bottle.tags.x86_64_linux else error("expected one bottle") end' "${metadata[0]}")
+      local_name=$(jq -er '.local_filename' <<< "$bottle")
+      asset_name=$(jq -er '.filename' <<< "$bottle")
+      hash=$(jq -er '.sha256' <<< "$bottle")
+      printf '%s  %s\n' "$hash" "$local_name" | sha256sum --check
+      mv -- "$local_name" "$asset_name"
+      cp "$tap/Formula/$name.rb" /dist/Formula/
+      rm -- "${metadata[0]}"
+    fi
+    brew test "$formula"
+    brew linkage --test "$formula"
+  done
+  exit
+fi
+
+test "$mode" = verify
+for formula in /dist/Formula/*.rb; do
+  sed 's|^    root_url .*|    root_url "file:///dist"|' "$formula" > "$tap/Formula/${formula##*/}"
+done
+
+cellar=$(brew --cellar)
+mkdir -p "$cellar"
+baseline=$(du -sB1 "$cellar" | cut -f1)
+before=$(mktemp)
+brew list --formula | sort > "$before"
+
+brew install "$tap_name/gramwave"
+comm -13 "$before" <(brew list --formula | sort) | brew ruby -e '
+  require "json"
+  STDIN.each_line(chomp: true) do |name|
+    receipts = Dir.glob(HOMEBREW_CELLAR/name/"*/INSTALL_RECEIPT.json")
+    abort "Unexpected receipts for #{name}" unless receipts.one?
+    abort "Installed #{name} from source" unless JSON.parse(File.read(receipts.first)).fetch("poured_from_bottle")
+  end
+'
+for name in gramwave gramwave-tdlib; do
+  brew linkage --test "$tap_name/$name"
+  brew test "$tap_name/$name"
+done
+
+deps=$(brew deps --full-name "$tap_name/gramwave")
+if grep -Eq '(^|/)(llvm(@[^/]+)?|mesa|ffmpeg(@[^/]+)?|mpv|gramwave-mpv)$' <<< "$deps"; then
+  echo "Unexpected dependency in Gramwave runtime tree" >&2
+  exit 1
+fi
+bytes=$(( $(du -sB1 "$cellar" | cut -f1) - baseline ))
+echo "Added to Cellar: $bytes bytes"
+test "$bytes" -le 1342177280
+
+gramwave=$(brew --prefix "$tap_name/gramwave")/bin/gramwave
+test "$("$gramwave" --version)" = "gramwave ${tag#v}"
+linkage=$(ldd "$gramwave")
+printf '%s\n' "$linkage"
+grep -E 'libasound[.]so[.]2 => /' <<< "$linkage"
+grep -E 'libtdjson[.]so[.]1[.]8[.]61 => .*/(opt|Cellar)/gramwave-tdlib/' <<< "$linkage"
+if grep -Eq 'lib(mpv|avcodec|avformat|avutil|swresample|swscale)[.]so' <<< "$linkage"; then
+  echo "Unexpected media library in Gramwave linkage" >&2
+  exit 1
+fi
+test -x "$(brew --prefix glib)/bin/gio"

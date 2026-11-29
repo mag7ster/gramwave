@@ -1,0 +1,131 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing source tag to build without publishing
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'push' && 'publish-release' || 'check-release' }}
+  cancel-in-progress: false
+
+jobs:
+  source:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve and validate source tag
+        id: source
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: python3 scripts/homebrew-release.py source "$TAG"
+
+  ci:
+    needs: source
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.source.outputs.commit }}
+
+  homebrew:
+    name: Homebrew Linux x86_64
+    needs: [source, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
+    env:
+      TAG: ${{ needs.source.outputs.tag }}
+      BREW_IMAGE: ghcr.io/homebrew/brew:7.0.16@sha256:af4248b6688e954119fc2f61fbd8a26ea85d309df91ac065913d423c57a04549
+    outputs:
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
+      - name: Prepare formula
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          python3 scripts/homebrew-release.py prepare "$TAG"
+          sudo chown 1000:1000 "$WORK/dist"
+      - name: Build bottles
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          TELEGRAM_CONFIG: ${{ secrets.TELEGRAM_CONFIG }}
+        shell: bash
+        run: |
+          set -u
+          if [[ "$DRY_RUN" == true ]]; then
+            TELEGRAM_CONFIG=$(printf '1\n%032d' 0)
+          fi
+          : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
+          printf '%s\n' "$TELEGRAM_CONFIG" |
+            docker run --rm -i --platform linux/amd64 \
+              -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
+              "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh build "$TAG"
+      - name: Verify fresh installation
+        run: |
+          docker run --rm --platform linux/amd64 \
+            -v "$WORK:/work:ro" -v "$WORK/dist:/dist:ro" \
+            "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh verify "$TAG"
+      - name: Record checksums
+        working-directory: ${{ env.WORK }}/dist
+        run: sha256sum -- *.bottle.tar.gz > SHA256SUMS
+      - name: Store verified bottles and formulae
+        id: artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: homebrew-linux-x86_64-${{ github.run_attempt }}
+          path: ${{ env.WORK }}/dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push'
+    needs: [source, homebrew]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: release-publish
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.homebrew.outputs.artifact }}
+          path: ${{ env.WORK }}/dist
+      - name: Check tap for changes
+        run: python3 scripts/homebrew-release.py stage "$TAG"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/homebrew-release.py release "$TAG"
+      - name: Update Homebrew tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        shell: bash
+        run: |
+          : "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN in the release-publish environment}"
+          git -C "$WORK/tap" -c credential.helper= \
+            -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main

@@ -289,3 +289,9 @@ detached startup without a display. Capture demo screenshots in both light and d
 starts no SQLite, Telegram, audio output, tray or MPRIS services; desktop integrations require
 --desktop-integrations. Authenticated playback, audible output and tray/window
 restoration require manual verification before release.
+
+GitHub Actions runs formatting, Clippy, and workspace tests on branch pushes and
+pull requests. The default-feature job also runs the serial native test suite.
+Release tags reuse these checks before building and testing the Linux x86_64
+Homebrew bottle. See the [tap's release instructions](https://github.com/mag7ster/homebrew-gramwave#publish-a-release)
+for setup and recovery.
