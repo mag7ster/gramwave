@@ -1,12 +1,12 @@
 //! Application decisions and adapter effects. This module has no desktop dependencies.
 use crate::{
+    AppError,
     commands::{AppCommand, PlaylistStart},
     core::{AppCore, CoreCommand},
     model::Track,
     persistence::ChangeSet,
     ports::{PlaybackEvent, PlayerCommand, PlayerSnapshot},
     tasks::{Operation, RequestId},
-    AppError,
 };
 
 pub enum Effect {
@@ -816,11 +816,11 @@ impl AppCore {
                 if !self.playback.accepts(request) {
                     return effects;
                 }
-                if let Some(track) = self.playback.target.clone() {
-                    if self.revision(track.id()) != revision {
-                        self.prepare_playback(track, &mut effects);
-                        return effects;
-                    }
+                if let Some(track) = self.playback.target.clone()
+                    && self.revision(track.id()) != revision
+                {
+                    self.prepare_playback(track, &mut effects);
+                    return effects;
                 }
                 match result {
                     Ok(prepared) => {

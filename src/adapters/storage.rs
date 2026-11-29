@@ -3,7 +3,7 @@ use gramwave_application::persistence::ChangeSet;
 use std::{
     collections::{HashSet, VecDeque},
     path::Path,
-    sync::{mpsc, Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, mpsc},
     thread::JoinHandle,
     time::Duration,
 };
@@ -409,14 +409,13 @@ impl Store {
                                 }
                             }
 
-                            if let Some(path) = value["pinned"].as_str() {
-                                if value["chat"].is_i64() && value["message"].is_i64() {
-                                    if let Ok(track) =
-                                        serde_json::from_value::<crate::model::Track>(value.clone())
-                                    {
-                                        offline.publish(track, path.into());
-                                    }
-                                }
+                            if let Some(path) = value["pinned"].as_str()
+                                && value["chat"].is_i64()
+                                && value["message"].is_i64()
+                                && let Ok(track) =
+                                    serde_json::from_value::<crate::model::Track>(value.clone())
+                            {
+                                offline.publish(track, path.into());
                             }
                             for value in values.values() {
                                 collect(value, offline);

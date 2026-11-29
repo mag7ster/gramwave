@@ -2,8 +2,9 @@ use fastframe_shell::Waker;
 use ksni::blocking::TrayMethods;
 use std::{
     sync::{
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex, Weak,
+        mpsc,
     },
     time::{Duration, Instant},
 };

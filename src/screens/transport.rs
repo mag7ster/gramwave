@@ -1,9 +1,9 @@
 use super::{
-    art, clock, clock_width, horizontal_slot, layout_fraction, reveal_layout, PlayerLayout,
+    PlayerLayout, art, clock, clock_width, horizontal_slot, layout_fraction, reveal_layout,
 };
 use crate::application::commands::AppCommand;
-use crate::{design, tr, App, RepeatMode};
-use design::{button, Icon};
+use crate::{App, RepeatMode, design, tr};
+use design::{Icon, button};
 use eframe::egui;
 use std::time::Duration;
 
@@ -218,11 +218,7 @@ impl App {
             let fits = basic_width + slots * button_slot;
             let fraction = layout_fraction(ui, id, width >= fits + button_slot);
             // Leave room for the fade-out unless a larger resize takes the slot away.
-            if width >= fits {
-                fraction
-            } else {
-                0.
-            }
+            if width >= fits { fraction } else { 0. }
         });
         let queue = layout_fraction(ui, "transport-queue", dock && player.has_workspace());
         let queue = if width >= 798. { queue } else { 0. };

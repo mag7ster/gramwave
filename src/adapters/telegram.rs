@@ -1,13 +1,14 @@
 use gramwave_application::{
-    telegram::{AuthRequest, GatewayFuture, MediaPage, TelegramGateway, TelegramUpdate},
     AppError,
+    telegram::{AuthRequest, GatewayFuture, MediaPage, TelegramGateway, TelegramUpdate},
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     sync::{
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc,
     },
     time::{Duration, Instant},
 };
@@ -15,7 +16,7 @@ use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::telegram_mapping::{
-    search_messages_request, search_page, track, FileReply, MEDIA_FILTERS,
+    FileReply, MEDIA_FILTERS, search_messages_request, search_page, track,
 };
 
 #[path = "telegram_cache.rs"]
@@ -136,7 +137,8 @@ impl Telegram {
                         }
                         let update = record_download_state(&download_updates, &v);
                         if let Some(key) = v["@extra"].as_u64() {
-                            if let Some(pending) = registry.lock().unwrap().remove(&key) {
+                            let mut requests = registry.lock().unwrap();
+                            if let Some(pending) = requests.remove(&key) {
                                 let _ = pending.reply.send(v);
                             }
                         } else {
@@ -341,14 +343,14 @@ impl Telegram {
         let key = (chat, filter.to_owned());
         let mut heads = self.playlist_heads.lock().unwrap();
         heads.retain(|_, (started, _)| started.elapsed() < PLAYLIST_HEAD_AGE);
-        if heads.len() >= 48 && !heads.contains_key(&key) {
-            if let Some(oldest) = heads
+        if heads.len() >= 48
+            && !heads.contains_key(&key)
+            && let Some(oldest) = heads
                 .iter()
                 .min_by_key(|(_, (at, _))| *at)
                 .map(|(key, _)| key.clone())
-            {
-                heads.remove(&oldest);
-            }
+        {
+            heads.remove(&oldest);
         }
         heads
             .entry(key)

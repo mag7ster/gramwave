@@ -97,10 +97,12 @@ fn head_ranges_permits_and_cancellation_follow_body_lifetime() {
         let head = request(endpoint.clone(), Method::HEAD, None).await;
         assert_eq!(head.status(), StatusCode::OK);
         assert_eq!(head.headers()[header::CONTENT_LENGTH], "16");
-        assert!(axum::body::to_bytes(head.into_body(), 32)
-            .await
-            .unwrap()
-            .is_empty());
+        assert!(
+            axum::body::to_bytes(head.into_body(), 32)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(downloads.load(Ordering::Relaxed), 0);
         let invalid = request(endpoint.clone(), Method::GET, Some("bytes=16-")).await;
         assert_eq!(invalid.status(), StatusCode::RANGE_NOT_SATISFIABLE);

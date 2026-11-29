@@ -79,10 +79,12 @@ fn opus_eof_uses_the_latest_preloaded_occurrence() {
     player.command(PlayerCommand::Pause(false)).unwrap();
     let events = events_until(&player, &mut output, &PlaybackEvent::Advanced(next));
     assert_eq!(events.len(), 1);
-    assert!(player
-        .snapshot()
-        .checkpoint_position
-        .is_some_and(|position| position < 0.2));
+    assert!(
+        player
+            .snapshot()
+            .checkpoint_position
+            .is_some_and(|position| position < 0.2)
+    );
     player.shutdown(Duration::from_secs(1)).unwrap();
 }
 
@@ -127,10 +129,12 @@ fn stop_and_replacement_discard_an_already_emitted_eof() {
         output.by_ref().take(512).for_each(drop);
         thread::sleep(Duration::from_millis(4));
     }
-    assert!(player
-        .snapshot()
-        .checkpoint_position
-        .is_some_and(|position| (position - 2.2).abs() < 0.2));
+    assert!(
+        player
+            .snapshot()
+            .checkpoint_position
+            .is_some_and(|position| (position - 2.2).abs() < 0.2)
+    );
     std::fs::remove_file(mp3).unwrap();
     player.command(PlayerCommand::Seek(5.)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);

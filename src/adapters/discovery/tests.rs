@@ -23,9 +23,11 @@ mod regression {
         )
         .unwrap();
         assert_eq!(queries.len(), 3);
-        assert!(queries
-            .iter()
-            .all(|q| q["chat_id"] == 42 && q["@type"] == "searchChatMessages"));
+        assert!(
+            queries
+                .iter()
+                .all(|q| q["chat_id"] == 42 && q["@type"] == "searchChatMessages")
+        );
     }
     #[test]
     fn switching_stops_pagination() {
@@ -112,9 +114,9 @@ mod lazy_tests {
         let (mut store, state) =
             crate::adapters::storage::Store::open(&temp.path().join("db")).unwrap();
         use gramwave_application::{
+            AppCore,
             library::{LibraryCommand, LibraryEffect, LibraryEvent},
             workflow::Effect,
-            AppCore,
         };
         let mut core = AppCore::new(state);
         core.library_command(LibraryCommand::Connected(1));
@@ -333,21 +335,23 @@ mod refresh_tests {
     #[test]
     fn malformed_verification_cannot_delete_tracks() {
         let mut displayed = library();
-        assert!(refresh(
-            displayed.clone(),
-            &AtomicU64::new(1),
-            1,
-            |v| {
-                Ok(if v["@type"] == "getMessages" {
-                    json!({"next_from_message_id":0,"messages":[null]})
-                } else {
-                    json!({"next_from_message_id":0,"messages":[]})
-                })
-            },
-            |changes| gramwave_application::core::LibraryPatch::from(changes)
-                .apply(&mut displayed, &HashSet::new())
-        )
-        .is_err());
+        assert!(
+            refresh(
+                displayed.clone(),
+                &AtomicU64::new(1),
+                1,
+                |v| {
+                    Ok(if v["@type"] == "getMessages" {
+                        json!({"next_from_message_id":0,"messages":[null]})
+                    } else {
+                        json!({"next_from_message_id":0,"messages":[]})
+                    })
+                },
+                |changes| gramwave_application::core::LibraryPatch::from(changes)
+                    .apply(&mut displayed, &HashSet::new())
+            )
+            .is_err()
+        );
         assert_eq!(displayed.tracks.len(), 2);
     }
     #[test]

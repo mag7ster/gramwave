@@ -1,12 +1,12 @@
 use crate::{
+    AppError,
     model::{State, Track},
     persistence::{ChangeSet, Settings},
     ports::PlayerSnapshot,
     tasks::{Operation, RequestId},
-    AppError,
 };
-use gramwave_domain::playback::QueueRangeEdit;
 use gramwave_domain::QueueEntryId;
+use gramwave_domain::playback::QueueRangeEdit;
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

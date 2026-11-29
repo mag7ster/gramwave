@@ -1,10 +1,10 @@
 use super::{
-    art, change_progress, chat_title_galley,
-    keyboard::{self, empty_label, focus_outline, ListNavigation},
-    list_scroll_area, search_field, show_chat_title, WorkspacePane, TRACK_SCROLL_GUTTER,
+    TRACK_SCROLL_GUTTER, WorkspacePane, art, change_progress, chat_title_galley,
+    keyboard::{self, ListNavigation, empty_label, focus_outline},
+    list_scroll_area, search_field, show_chat_title,
 };
 use crate::application::commands::AppCommand;
-use crate::{design, tr, App};
+use crate::{App, design, tr};
 use design::Icon;
 use eframe::egui;
 use std::collections::HashMap;

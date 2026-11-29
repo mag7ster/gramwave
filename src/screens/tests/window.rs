@@ -288,15 +288,19 @@ fn scrollbar_markers_follow_the_current_track_in_both_lists() {
     h.app.execute(AppCommand::Filters(0, [true, true, false]));
     h.app.search = "nonexistent track".into();
     h.settle();
-    assert!(current_track_marker(&mut h, "test-playlist-scroll")
-        .1
-        .is_none());
+    assert!(
+        current_track_marker(&mut h, "test-playlist-scroll")
+            .1
+            .is_none()
+    );
     h.app.search.clear();
     h.app.opened_chat = Some(1);
     h.settle();
-    assert!(current_track_marker(&mut h, "test-playlist-scroll")
-        .1
-        .is_none());
+    assert!(
+        current_track_marker(&mut h, "test-playlist-scroll")
+            .1
+            .is_none()
+    );
 
     let repeated = vec![tracks[0].clone(); 400];
     h.app.start_session(&repeated, 0);

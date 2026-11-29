@@ -1,6 +1,6 @@
 use super::keyboard::focus_outline;
 use crate::application::commands::AppCommand;
-use crate::{design, tr, App};
+use crate::{App, design, tr};
 use eframe::egui;
 use std::time::{Duration, Instant};
 

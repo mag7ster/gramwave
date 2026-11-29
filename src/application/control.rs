@@ -1,16 +1,17 @@
 //! Small, explicit views and requests for local automation. Never export State.
 use super::commands::AppCommand;
 use crate::{
+    App, Playlist, RepeatMode, Track,
     domain::{
         model::{QueueEntry, QueueEntryId},
         playback::QueueRangeEdit,
     },
     launch::ProcessIdentity,
-    tr, App, Playlist, RepeatMode, Track,
+    tr,
 };
 use gramwave_application::{library::LibraryCommand, telegram::AuthorizationState};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{collections::BTreeSet, ops::Range, sync::mpsc, time::Instant};
 
 pub(crate) const REPLY_LIMIT: usize = 12 * 1024;
@@ -266,7 +267,7 @@ impl App {
             }
             Request::Status => return Ok(self.control_status()),
             Request::Playlists { offset } => {
-                return page(self.state.view().playlists.iter().map(chat_view), offset)
+                return page(self.state.view().playlists.iter().map(chat_view), offset);
             }
             Request::Pinned { offset } => {
                 let indices = self.chat_search_indices(false, "");

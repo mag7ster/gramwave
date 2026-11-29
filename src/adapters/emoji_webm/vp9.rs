@@ -1,7 +1,7 @@
 use super::Decoding;
 use image::RgbaImage;
 use rusty_vp9::{
-    parse_uncompressed_header, BitReader, DecodedFrame, Error, FrameHeader, Vp9Decoder,
+    BitReader, DecodedFrame, Error, FrameHeader, Vp9Decoder, parse_uncompressed_header,
 };
 
 #[derive(Clone, Copy, Default)]

@@ -1,4 +1,4 @@
-use crate::{design, tr, App};
+use crate::{App, design, tr};
 use eframe::egui;
 use gramwave_application::{commands::AppCommand, model::StartupPlaylist, persistence::Settings};
 

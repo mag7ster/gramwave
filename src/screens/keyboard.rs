@@ -1,6 +1,6 @@
 use super::{
-    selection::{Scope, Selection},
     WorkspacePane,
+    selection::{Scope, Selection},
 };
 use eframe::egui::{self, Id, Key, Modifiers, Rect, Response, Ui};
 use std::collections::HashMap;
@@ -117,56 +117,55 @@ impl Keyboard {
         if let Some(source) = self
             .source
             .filter(|row| row.pane == pane && (nav_pressed || ctrl_tap))
+            && let Some(i) = (0..len).find(|&i| key_at(i) == source.key)
         {
-            if let Some(i) = (0..len).find(|&i| key_at(i) == source.key) {
-                let ctx = ui.ctx();
-                if let Some((selection, scope)) = &mut selection {
-                    if ctrl_tap {
-                        selection.toggle(ctx, *scope, i, &key_at);
-                        self.focus_row(pane, key_at(i));
-                        return Some(i);
-                    }
-                    for (modifiers, add) in [(Modifiers::CTRL, true), (Modifiers::SHIFT, false)] {
-                        for (key, backwards, index) in [
-                            (Key::ArrowUp, true, i.saturating_sub(1)),
-                            (Key::ArrowDown, false, (i + 1).min(len - 1)),
-                        ] {
-                            if take_key(ctx, modifiers, key) {
-                                selection.extend(ctx, *scope, len, (i, index), add, &key_at);
-                                self.focus_row(pane, key_at(index));
-                                self.backward = backwards;
-                                return Some(index);
-                            }
+            let ctx = ui.ctx();
+            if let Some((selection, scope)) = &mut selection {
+                if ctrl_tap {
+                    selection.toggle(ctx, *scope, i, &key_at);
+                    self.focus_row(pane, key_at(i));
+                    return Some(i);
+                }
+                for (modifiers, add) in [(Modifiers::CTRL, true), (Modifiers::SHIFT, false)] {
+                    for (key, backwards, index) in [
+                        (Key::ArrowUp, true, i.saturating_sub(1)),
+                        (Key::ArrowDown, false, (i + 1).min(len - 1)),
+                    ] {
+                        if take_key(ctx, modifiers, key) {
+                            selection.extend(ctx, *scope, len, (i, index), add, &key_at);
+                            self.focus_row(pane, key_at(index));
+                            self.backward = backwards;
+                            return Some(index);
                         }
                     }
                 }
-                let movement = if take_key(ctx, Modifiers::NONE, Key::ArrowUp) {
-                    Some((i.saturating_sub(1), false, true))
-                } else if take_key(ctx, Modifiers::NONE, Key::ArrowDown) {
-                    Some(((i + 1).min(len - 1), false, false))
-                } else if has_menu && !source.menu && take_key(ctx, Modifiers::NONE, Key::Tab) {
-                    Some((i, true, false))
-                } else if (!has_menu || source.menu)
-                    && i + 1 < len
-                    && take_key(ctx, Modifiers::NONE, Key::Tab)
-                {
-                    Some((i + 1, false, false))
-                } else if has_menu && source.menu && take_key(ctx, Modifiers::SHIFT, Key::Tab) {
-                    Some((i, false, true))
-                } else if i > 0 && take_key(ctx, Modifiers::SHIFT, Key::Tab) {
-                    Some((i - 1, has_menu, true))
-                } else {
-                    None
-                };
-                if let Some((index, menu, backward)) = movement {
-                    self.backward = backward;
-                    self.target = Some(Row {
-                        pane,
-                        key: key_at(index),
-                        menu,
-                    });
-                    return Some(index);
-                }
+            }
+            let movement = if take_key(ctx, Modifiers::NONE, Key::ArrowUp) {
+                Some((i.saturating_sub(1), false, true))
+            } else if take_key(ctx, Modifiers::NONE, Key::ArrowDown) {
+                Some(((i + 1).min(len - 1), false, false))
+            } else if has_menu && !source.menu && take_key(ctx, Modifiers::NONE, Key::Tab) {
+                Some((i, true, false))
+            } else if (!has_menu || source.menu)
+                && i + 1 < len
+                && take_key(ctx, Modifiers::NONE, Key::Tab)
+            {
+                Some((i + 1, false, false))
+            } else if has_menu && source.menu && take_key(ctx, Modifiers::SHIFT, Key::Tab) {
+                Some((i, false, true))
+            } else if i > 0 && take_key(ctx, Modifiers::SHIFT, Key::Tab) {
+                Some((i - 1, has_menu, true))
+            } else {
+                None
+            };
+            if let Some((index, menu, backward)) = movement {
+                self.backward = backward;
+                self.target = Some(Row {
+                    pane,
+                    key: key_at(index),
+                    menu,
+                });
+                return Some(index);
             }
         }
         let target = self.target.filter(|row| row.pane == pane)?;
@@ -442,14 +441,13 @@ pub(super) fn prepare_track_menu(ctx: &egui::Context) -> bool {
         (Key::ArrowLeft, Modifiers::NONE),
         (Key::ArrowRight, Modifiers::NONE),
     ] {
-        if take_key(ctx, modifiers, key) {
-            if let Some(id) =
+        if take_key(ctx, modifiers, key)
+            && let Some(id) =
                 popup
                     .items
                     .destination(ctx.memory(|m| m.focused()), key, modifiers.shift)
-            {
-                ctx.memory_mut(|memory| memory.request_focus(id));
-            }
+        {
+            ctx.memory_mut(|memory| memory.request_focus(id));
         }
     }
     true
@@ -504,24 +502,22 @@ pub(super) fn show_track_menu(
     let selected_popup = selected
         .then(|| popup.as_ref().map(|(id, _, _, _)| *id))
         .flatten();
-    if let Some((id, opener, was_open, response)) = popup {
-        if egui::Popup::is_id_open(ctx, id) {
-            let items = response.inner;
-            let old = ctx.data(|data| data.get_temp::<TrackMenu>(track_menu_key()));
-            let opener = old
-                .filter(|old| was_open && old.id == id)
-                .map_or(opener, |old| old.opener);
-            if !was_open {
-                ctx.memory_mut(|memory| {
-                    if let Some(focused) = memory.focused() {
-                        memory.surrender_focus(focused);
-                    }
-                });
-            }
-            ctx.data_mut(|data| {
-                data.insert_temp(track_menu_key(), TrackMenu { id, opener, items })
+    if let Some((id, opener, was_open, response)) = popup
+        && egui::Popup::is_id_open(ctx, id)
+    {
+        let items = response.inner;
+        let old = ctx.data(|data| data.get_temp::<TrackMenu>(track_menu_key()));
+        let opener = old
+            .filter(|old| was_open && old.id == id)
+            .map_or(opener, |old| old.opener);
+        if !was_open {
+            ctx.memory_mut(|memory| {
+                if let Some(focused) = memory.focused() {
+                    memory.surrender_focus(focused);
+                }
             });
         }
+        ctx.data_mut(|data| data.insert_temp(track_menu_key(), TrackMenu { id, opener, items }));
     }
     (handled, selected_popup, keep_click)
 }

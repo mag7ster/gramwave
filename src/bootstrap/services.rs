@@ -6,7 +6,7 @@ use crate::{
     launch::LaunchOptions,
 };
 use fastframe_shell::Waker;
-use gramwave_application::{tasks::Scheduler, telegram::TelegramUpdate, AppCore};
+use gramwave_application::{AppCore, tasks::Scheduler, telegram::TelegramUpdate};
 use std::{path::PathBuf, sync::mpsc};
 
 pub(crate) struct Services {

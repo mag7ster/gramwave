@@ -1,9 +1,9 @@
 use crate::{App, Event};
 use gramwave_application::{
+    AppError,
     ports::{PlayerCommand, QueuedPlayback},
     tasks::{JobClass, Operation, RequestId},
     workflow::{AppEvent, Effect, PreparedPlayback},
-    AppError,
 };
 impl App {
     pub(crate) fn core_event(&mut self, event: AppEvent) {
@@ -323,10 +323,8 @@ impl App {
                 Effect::Disconnect => {
                     let pending = self.preparing_next.is_some();
                     self.cancel_next_preparation();
-                    if pending {
-                        if let Some(player) = &self.player {
-                            let _ = player.command(PlayerCommand::QueueNext(None));
-                        }
+                    if pending && let Some(player) = &self.player {
+                        let _ = player.command(PlayerCommand::QueueNext(None));
                     }
                     if let Some(server) = &self.server {
                         server.stop();
@@ -374,10 +372,10 @@ impl App {
                 }
                 Effect::Error(error) => self.error = error.to_string(),
                 Effect::Persist(changes) => {
-                    if let Some(db) = &self.db {
-                        if let Err(error) = db.apply((*changes).clone()) {
-                            self.core_event(AppEvent::PersistenceRejected(changes, error));
-                        }
+                    if let Some(db) = &self.db
+                        && let Err(error) = db.apply((*changes).clone())
+                    {
+                        self.core_event(AppEvent::PersistenceRejected(changes, error));
                     }
                 }
                 Effect::PreparePlayback {
@@ -579,10 +577,9 @@ impl App {
             .preparing_next
             .as_ref()
             .is_some_and(|(_, _, operation)| operation.key() == request)
+            && let Some(player) = &self.player
         {
-            if let Some(player) = &self.player {
-                let _ = player.command(PlayerCommand::QueueNext(next));
-            }
+            let _ = player.command(PlayerCommand::QueueNext(next));
         }
     }
 

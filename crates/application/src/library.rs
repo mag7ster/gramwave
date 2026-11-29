@@ -1,10 +1,10 @@
 //! Library operations and connection-scoped media. Desktop code only reads these views.
 use crate::{
+    AppError,
     media::{MediaPatch, MediaPlaylist, MediaTrack, RuntimeArtwork, RuntimeMedia},
     model::{Playlist, Track},
     tasks::{Operation, RequestId},
     telegram::{PersonalChatList, TelegramFile, TelegramUpdate},
-    AppError,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -340,13 +340,12 @@ impl LibraryCore {
         self.media_version = self.media_version.wrapping_add(1);
     }
     fn register_local_artwork(&mut self, id: i64, path: &mut Option<String>) {
-        if id > 0 {
-            if let Some(path) = path
+        if id > 0
+            && let Some(path) = path
                 .take()
                 .filter(|_| !self.artwork_requests.contains_key(&id))
-            {
-                self.artwork.entry(id).or_insert(path);
-            }
+        {
+            self.artwork.entry(id).or_insert(path);
         }
     }
     pub(crate) fn forget_artwork(&mut self, id: i64) -> Option<String> {

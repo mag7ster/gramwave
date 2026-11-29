@@ -1,6 +1,6 @@
 use rubato::{
-    audioadapter_buffers::direct::InterleavedSlice, Async, FixedAsync, Indexing, Resampler,
-    SincInterpolationParameters,
+    Async, FixedAsync, Indexing, Resampler, SincInterpolationParameters,
+    audioadapter_buffers::direct::InterleavedSlice,
 };
 use std::{
     num::{NonZeroU16, NonZeroU32},

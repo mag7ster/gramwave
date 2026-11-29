@@ -38,12 +38,16 @@ fn native_advance_preserves_queue_occurrences_and_rechecks_queue_edits() {
     })));
     assert_eq!(core.view().session.current().unwrap().entry_id, second);
     assert_eq!(core.view().session.history()[0].entry_id, first);
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::PlaybackAdvanced(_))));
-    assert!(!effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Player(_) | Effect::PreparePlayback { .. })));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PlaybackAdvanced(_)))
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(_) | Effect::PreparePlayback { .. }))
+    );
 
     let (stale, revision, _) = core.next_streamed_playback().unwrap();
     core.command(AppCommand::Insert(track(4), true));
@@ -230,17 +234,19 @@ fn repeated_ready_is_idempotent_and_old_auth_result_is_ignored() {
     core.event(AppEvent::Authorization(
         crate::telegram::AuthorizationState::Ready,
     ));
-    assert!(core
-        .event(AppEvent::Authorization(
+    assert!(
+        core.event(AppEvent::Authorization(
             crate::telegram::AuthorizationState::Ready
         ))
-        .is_empty());
-    assert!(core
-        .event(AppEvent::Authenticated {
+        .is_empty()
+    );
+    assert!(
+        core.event(AppEvent::Authenticated {
             request: old,
             result: Err(AppError::Cancelled)
         })
-        .is_empty());
+        .is_empty()
+    );
     assert!(!core.auth().running());
     assert!(core.offline().policies[&42].head[0].active);
 }
@@ -266,13 +272,14 @@ fn latest_playback_result_wins_and_queue_occurrences_are_preserved() {
             _ => None,
         })
         .unwrap();
-    assert!(core
-        .event(AppEvent::PlaybackPrepared {
+    assert!(
+        core.event(AppEvent::PlaybackPrepared {
             request: old,
             revision: 0,
             result: Err(AppError::Timeout("old"))
         })
-        .is_empty());
+        .is_empty()
+    );
     let current: Track = core.view().session.current().unwrap().into();
     core.event(AppEvent::PlaybackPrepared {
         request,
@@ -488,9 +495,11 @@ fn group_queue_edits_persist_without_player_effects() {
         expected,
         edit: QueueRangeEdit::Reverse,
     });
-    assert!(!effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Player(_) | Effect::PreparePlayback { .. })));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(_) | Effect::PreparePlayback { .. }))
+    );
     let session = &core.view().session;
     assert_eq!(session.current().unwrap().entry_id, current);
     assert_eq!(session.position_ms(), 27_000);
@@ -554,9 +563,11 @@ fn undo_current_loads_its_checkpoint_with_the_original_pause_state() {
             ..
         })
     )));
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Pause(true)))));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Pause(true))))
+    );
 }
 
 #[test]
@@ -588,9 +599,11 @@ fn streamed_advance_uses_the_reserved_shuffle_cycle() {
         next.entry_id
     );
     assert_eq!(core.view().session.remaining().len(), 2);
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::PlaybackAdvanced(_))));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PlaybackAdvanced(_)))
+    );
 }
 
 #[test]
@@ -613,9 +626,11 @@ fn streamed_repeat_one_plans_the_current_occurrence() {
         revision,
         path: "http://127.0.0.1:1/token/1".into(),
     })));
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::PlaybackAdvanced(_))));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::PlaybackAdvanced(_)))
+    );
     assert_eq!(core.view().session.current().unwrap().entry_id, current);
     let remaining = core.view().session.remaining()[0].entry_id;
     core.command(AppCommand::Next);
@@ -650,12 +665,16 @@ fn manual_next_promotes_once_and_disregards_superseded_completion() {
             _ => None,
         })
         .unwrap();
-    assert!(!effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Stop))));
-    assert!(!effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Notice(crate::notice::Notice::LoadingTrack))));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Stop)))
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Notice(crate::notice::Notice::LoadingTrack)))
+    );
     assert!(!core.playback.shows_loading());
     core.event(AppEvent::Player(PlaybackEvent::Finished));
     core.event(AppEvent::Player(PlaybackEvent::NextPromoted(
@@ -671,15 +690,17 @@ fn manual_next_promotes_once_and_disregards_superseded_completion() {
     let pending = core.playback.active.as_ref().unwrap().key();
     core.event(AppEvent::Player(PlaybackEvent::NextBuffering(pending)));
     assert!(core.playback.shows_loading());
-    assert!(core
-        .event(AppEvent::Player(PlaybackEvent::NextPromoted(request, next)))
-        .is_empty());
+    assert!(
+        core.event(AppEvent::Player(PlaybackEvent::NextPromoted(request, next)))
+            .is_empty()
+    );
     assert_eq!(core.view().session.current().unwrap().message, 3);
     core.command(AppCommand::Stop);
     assert!(!core.playback.shows_loading());
-    assert!(core
-        .event(AppEvent::Player(PlaybackEvent::NextUnavailable(request)))
-        .is_empty());
+    assert!(
+        core.event(AppEvent::Player(PlaybackEvent::NextUnavailable(request)))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -711,7 +732,8 @@ fn unavailable_promotion_prepares_the_selected_occurrence_once() {
     assert_eq!(prepared, [selected]);
     assert_eq!(core.view().session.current().unwrap().entry_id, selected);
     assert_eq!(core.view().session.remaining()[0].message, 3);
-    assert!(core
-        .event(AppEvent::Player(PlaybackEvent::NextUnavailable(request)))
-        .is_empty());
+    assert!(
+        core.event(AppEvent::Player(PlaybackEvent::NextUnavailable(request)))
+            .is_empty()
+    );
 }

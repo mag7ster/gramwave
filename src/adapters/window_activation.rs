@@ -1,11 +1,11 @@
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use std::{collections::HashMap, io::ErrorKind, sync::Arc};
 use wayland_client::{
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     backend::{Backend, ObjectId, WaylandError},
     delegate_noop,
-    globals::{registry_queue_init, GlobalListContents},
+    globals::{GlobalListContents, registry_queue_init},
     protocol::{wl_registry, wl_seat, wl_surface::WlSurface},
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
 };
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{

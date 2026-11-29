@@ -1,10 +1,10 @@
 use super::{
-    scroll_anchor::{row_clear_of_edges, ScrollAnchor},
     TRACK_SCROLL_GUTTER,
+    scroll_anchor::{ScrollAnchor, row_clear_of_edges},
 };
 use crate::design;
 use eframe::egui;
-use gramwave_domain::{playback::QueueTimeline, QueueEntryId, TrackId};
+use gramwave_domain::{QueueEntryId, TrackId, playback::QueueTimeline};
 use std::time::Duration;
 
 // A wheel detent can land on either side of the row's top edge.

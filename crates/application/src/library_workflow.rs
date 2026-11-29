@@ -1,12 +1,12 @@
 use crate::{
     core::{AppCore, CoreCommand, LibraryPatch},
     library::{
-        metadata_track, ChatCatalog, IndexOperation, LibraryCommand, LibraryCore, LibraryEffect,
-        LibraryEvent, LibraryRetry, MediaOperation,
+        ChatCatalog, IndexOperation, LibraryCommand, LibraryCore, LibraryEffect, LibraryEvent,
+        LibraryRetry, MediaOperation, metadata_track,
     },
     media::{MediaPlaylist, MediaTrack},
     model::{PersonalChat, Track},
-    telegram::{is_channel_direct_messages, PersonalChatList, TelegramUpdate},
+    telegram::{PersonalChatList, TelegramUpdate, is_channel_direct_messages},
     workflow::Effect,
 };
 use std::{collections::HashSet, time::Duration};
@@ -24,28 +24,29 @@ impl AppCore {
         refresh: bool,
         effects: &mut Vec<Effect>,
     ) {
-        if let Some(mut playlist) = self.state.playlists.iter().find(|p| p.id == chat).cloned() {
-            if self.library.connected() && (refresh || playlist.has_more()) {
-                let operation = self.library.operation();
-                let browse =
-                    self.playlist_browse_key(chat, gramwave_domain::PlaylistOrder::NewestFirst);
-                if browse.is_some() && !refresh {
-                    let kind = (0..3)
-                        .filter(|&kind| playlist.filters[kind] && !playlist.done[kind])
-                        .max_by_key(|&kind| (playlist.cursors[kind] == 0, playlist.cursors[kind]));
-                    playlist.filters = std::array::from_fn(|i| kind == Some(i));
-                }
-                self.library.index = Some(IndexOperation {
-                    operation: operation.clone(),
-                    chat,
-                    browse,
-                });
-                effects.push(Effect::Library(LibraryEffect::Index {
-                    operation,
-                    playlist,
-                    refresh,
-                }));
+        if let Some(mut playlist) = self.state.playlists.iter().find(|p| p.id == chat).cloned()
+            && self.library.connected()
+            && (refresh || playlist.has_more())
+        {
+            let operation = self.library.operation();
+            let browse =
+                self.playlist_browse_key(chat, gramwave_domain::PlaylistOrder::NewestFirst);
+            if browse.is_some() && !refresh {
+                let kind = (0..3)
+                    .filter(|&kind| playlist.filters[kind] && !playlist.done[kind])
+                    .max_by_key(|&kind| (playlist.cursors[kind] == 0, playlist.cursors[kind]));
+                playlist.filters = std::array::from_fn(|i| kind == Some(i));
             }
+            self.library.index = Some(IndexOperation {
+                operation: operation.clone(),
+                chat,
+                browse,
+            });
+            effects.push(Effect::Library(LibraryEffect::Index {
+                operation,
+                playlist,
+                refresh,
+            }));
         }
     }
 
@@ -160,10 +161,8 @@ impl AppCore {
                 {
                     let operation = self.library.operation();
                     let connection = self.library.connection();
-                    if force {
-                        if let Some(path) = self.library.forget_artwork(id) {
-                            effects.push(Effect::Library(LibraryEffect::ForgetArtwork(path)));
-                        }
+                    if force && let Some(path) = self.library.forget_artwork(id) {
+                        effects.push(Effect::Library(LibraryEffect::ForgetArtwork(path)));
                     }
                     self.library.artwork_requests.insert(id, operation.clone());
                     effects.push(Effect::Library(LibraryEffect::Artwork {
@@ -493,11 +492,11 @@ impl AppCore {
 mod tests {
     use super::*;
     use crate::{
+        AppError,
         library::{LibraryEffect, LibraryEvent},
         media::MediaPatch,
         model::{Playlist, State},
         tasks::RequestId,
-        AppError,
     };
     use std::time::Instant;
     fn track(message: i64) -> Track {
@@ -603,10 +602,12 @@ mod tests {
             result: Err(AppError::Cancelled),
         });
         assert_eq!(core.library.index.as_ref().unwrap().operation.key(), new);
-        assert!(core.state.playlists[0]
-            .tracks
-            .iter()
-            .all(|t| t.message == 7));
+        assert!(
+            core.state.playlists[0]
+                .tracks
+                .iter()
+                .all(|t| t.message == 7)
+        );
         core.library_event(LibraryEvent::Indexed {
             request: new,
             result: Ok(()),
@@ -659,13 +660,14 @@ mod tests {
     fn search_debounces_and_checks_job_identity_as_well_as_generation() {
         let mut core = core();
         let now = Instant::now();
-        assert!(core
-            .library_command(LibraryCommand::Search {
+        assert!(
+            core.library_command(LibraryCommand::Search {
                 query: "  radio  ".into(),
                 now,
                 force: false
             })
-            .is_empty());
+            .is_empty()
+        );
         assert!(!core.library.search.loading());
         assert_eq!(
             core.library.search_deadline(),
@@ -809,16 +811,19 @@ mod tests {
                 .collect::<Vec<_>>(),
             ids
         );
-        assert!(core.state.playlists[0]
-            .tracks
-            .iter()
-            .all(|t| t.title == "Edited"));
-        assert!(core
-            .state
-            .session
-            .snapshot()
-            .iter()
-            .all(|t| t.title == "Track 7"));
+        assert!(
+            core.state.playlists[0]
+                .tracks
+                .iter()
+                .all(|t| t.title == "Edited")
+        );
+        assert!(
+            core.state
+                .session
+                .snapshot()
+                .iter()
+                .all(|t| t.title == "Track 7")
+        );
         assert_eq!(core.media_track(track(7)).file, 99);
     }
     #[test]
@@ -866,10 +871,12 @@ mod tests {
         assert_eq!(playlist.cursors, [8, 12, 0]);
         assert_eq!(playlist.done, [true, false, false]);
         assert_eq!(playlist.tracks[0].message, 9);
-        assert!(playlist.tracks[1..]
-            .iter()
-            .map(|t| t.library_id)
-            .eq(known_ids));
+        assert!(
+            playlist.tracks[1..]
+                .iter()
+                .map(|t| t.library_id)
+                .eq(known_ids)
+        );
     }
     #[test]
     fn stale_media_results_cannot_replace_live_edit_or_new_connection() {
@@ -952,10 +959,12 @@ mod tests {
         assert!(core.media_track(track(7)).cached.is_none());
         assert!(core.library.artwork_path(99).is_none());
         assert!(evicted.iter().any(|effect| matches!(effect, Effect::Library(LibraryEffect::ForgetArtwork(path)) if path == "cached")));
-        assert!(core.state.playlists[0]
-            .tracks
-            .iter()
-            .all(|t| t.title == "Track 7"));
+        assert!(
+            core.state.playlists[0]
+                .tracks
+                .iter()
+                .all(|t| t.title == "Track 7")
+        );
     }
     #[test]
     fn media_requests_are_bounded_deduplicated_and_stale_completions_cannot_free_new_slots() {
@@ -966,12 +975,13 @@ mod tests {
             requests.push(media(&mut core, message, now));
         }
         for message in [1, 5] {
-            assert!(core
-                .library_command(LibraryCommand::RequestMedia {
+            assert!(
+                core.library_command(LibraryCommand::RequestMedia {
                     track: track(message),
                     now
                 })
-                .is_empty());
+                .is_empty()
+            );
         }
         let wrong = RequestId {
             job: crate::tasks::JobId(requests[0].job.0 + 1000),
@@ -1034,12 +1044,13 @@ mod tests {
             revision: 0,
             result: Err(AppError::Unavailable("media")),
         });
-        assert!(core
-            .library_command(LibraryCommand::RequestMedia {
+        assert!(
+            core.library_command(LibraryCommand::RequestMedia {
                 track: track(7),
                 now: now + Duration::from_secs(14)
             })
-            .is_empty());
+            .is_empty()
+        );
         let new = media(&mut core, 7, now + Duration::from_secs(15));
         assert_ne!(new, old);
         let token = core.library.media_requests[&track(7).id()]
@@ -1074,13 +1085,14 @@ mod tests {
         for id in 2..=4 {
             artwork(&mut core, id, now, false);
         }
-        assert!(core
-            .library_command(LibraryCommand::RequestArtwork {
+        assert!(
+            core.library_command(LibraryCommand::RequestArtwork {
                 id: 5,
                 now,
                 force: false
             })
-            .is_empty());
+            .is_empty()
+        );
         core.library_event(LibraryEvent::Artwork {
             request: old,
             now,
@@ -1088,13 +1100,14 @@ mod tests {
             id: 1,
             result: Err(AppError::Unavailable("artwork")),
         });
-        assert!(core
-            .library_command(LibraryCommand::RequestArtwork {
+        assert!(
+            core.library_command(LibraryCommand::RequestArtwork {
                 id: 1,
                 now: now + Duration::from_secs(4),
                 force: false
             })
-            .is_empty());
+            .is_empty()
+        );
         let new = artwork(&mut core, 1, now + Duration::from_secs(5), false);
         core.library_event(LibraryEvent::Artwork {
             request: old,
@@ -1114,13 +1127,14 @@ mod tests {
         });
         assert!(effects.is_empty());
         assert_eq!(core.library.artwork_path(1), Some("cached"));
-        assert!(core
-            .library_command(LibraryCommand::RequestArtwork {
+        assert!(
+            core.library_command(LibraryCommand::RequestArtwork {
                 id: 1,
                 now,
                 force: false
             })
-            .is_empty());
+            .is_empty()
+        );
         let forced = artwork(&mut core, 1, now, true);
         assert_ne!(forced, new);
         let token = core.library.artwork_requests[&1].cancel.clone();
@@ -1172,8 +1186,8 @@ mod tests {
                 matches!(&effects[0], Effect::Library(LibraryEffect::ForgetArtwork(path)) if path == "cover")
             );
             assert!(core.library.artwork_path(7).is_none());
-            assert!(core
-                .library_command(LibraryCommand::Source(TelegramUpdate::File(
+            assert!(
+                core.library_command(LibraryCommand::Source(TelegramUpdate::File(
                     crate::telegram::TelegramFile {
                         id: 7,
                         path: Some("cover".into()),
@@ -1181,7 +1195,8 @@ mod tests {
                         ..Default::default()
                     },
                 )))
-                .is_empty());
+                .is_empty()
+            );
         }
     }
 

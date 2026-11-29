@@ -1,10 +1,10 @@
 #[cfg(target_os = "linux")]
 mod daemon;
 mod services;
-use crate::{demo, App};
+use crate::{App, demo};
 use eframe::egui;
 use fastframe_shell::{Closed, Headless, Held, Resident, Shell, Waker};
-pub(crate) use services::{connect, Services};
+pub(crate) use services::{Services, connect};
 struct Window {
     app: Held<App>,
 }

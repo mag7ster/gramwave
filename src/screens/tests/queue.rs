@@ -644,10 +644,11 @@ fn full_queue_reverse_preserves_clipped_rows_and_keeps_follow_mode() {
     h.frame(vec![]);
     let current = h.app.state.view().session.current().unwrap().entry_id;
     assert!(return_button(&h).is_none());
-    assert!(h
-        .list_scroll(key)
-        .0
-        .contains(h.app.test_queue_rows[&current].0.center()));
+    assert!(
+        h.list_scroll(key)
+            .0
+            .contains(h.app.test_queue_rows[&current].0.center())
+    );
 }
 
 #[test]
@@ -794,24 +795,26 @@ fn scrolling_the_open_queue_prefetches_before_the_current_track_reaches_the_end(
         h.app.demo = false;
         h.settle();
         let now = std::time::Instant::now();
-        assert!(!h
-            .app
-            .state
-            .pump(now, true)
-            .iter()
-            .any(|effect| matches!(effect, Effect::QueuePage { .. })));
+        assert!(
+            !h.app
+                .state
+                .pump(now, true)
+                .iter()
+                .any(|effect| matches!(effect, Effect::QueuePage { .. }))
+        );
         let (viewport, _) = h.list_scroll("test-queue-scroll");
         let direction = if reversed { 1. } else { -1. };
         scroll_queue(&mut h, viewport.center(), direction * 1700.);
         for _ in 0..5 {
             h.settle();
         }
-        assert!(!h
-            .app
-            .state
-            .pump(now, true)
-            .iter()
-            .any(|effect| matches!(effect, Effect::QueuePage { .. })));
+        assert!(
+            !h.app
+                .state
+                .pump(now, true)
+                .iter()
+                .any(|effect| matches!(effect, Effect::QueuePage { .. }))
+        );
         scroll_queue(&mut h, viewport.center(), direction * 900.);
         for _ in 0..5 {
             h.settle();
@@ -864,12 +867,13 @@ fn scrolling_the_open_queue_prefetches_before_the_current_track_reaches_the_end(
         assert_eq!(h.app.state.view().session.current().unwrap().message, 160);
         let current_row = h.app.test_queue_rows[&anchor].0;
         assert!((current_row.top() - row.top()).abs() < 1.);
-        assert!(!h
-            .app
-            .state
-            .pump(now, true)
-            .iter()
-            .any(|effect| matches!(effect, Effect::QueuePage { .. })));
+        assert!(
+            !h.app
+                .state
+                .pump(now, true)
+                .iter()
+                .any(|effect| matches!(effect, Effect::QueuePage { .. }))
+        );
     }
 }
 

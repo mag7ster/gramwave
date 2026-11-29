@@ -6,12 +6,12 @@ use std::{
 };
 use symphonia::core::{
     codecs::{
-        audio::{well_known::CODEC_ID_MP3, AudioDecoder},
-        registry::CodecRegistry,
         CodecParameters,
+        audio::{AudioDecoder, well_known::CODEC_ID_MP3},
+        registry::CodecRegistry,
     },
     errors::{Error, Result},
-    formats::{probe::Hint, FormatOptions, FormatReader, SeekMode, SeekTo},
+    formats::{FormatOptions, FormatReader, SeekMode, SeekTo, probe::Hint},
     io::{MediaSource, MediaSourceStream},
     units::{Time, TimeBase},
 };

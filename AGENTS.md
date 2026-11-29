@@ -2,7 +2,7 @@
 
 ## Project Structure & Module Organization
 
-Gramwave is a read-only Telegram music player for Linux, built with Rust 2021 and egui. `src/main.rs` launches `src/lib.rs`; `src/bootstrap.rs` assembles the desktop lifecycle.
+Gramwave is a read-only Telegram music player for Linux, built with Rust 2024 and egui. `src/main.rs` launches `src/lib.rs`; `src/bootstrap.rs` assembles the desktop lifecycle.
 
 - `crates/domain/`: models and queue rules; keep free of GUI, database, filesystem, and network dependencies.
 - `crates/application/`: commands, ports, reducers, persistence contracts, and task scheduler.

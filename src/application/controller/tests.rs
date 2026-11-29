@@ -323,16 +323,19 @@ fn live_edits_keep_library_occurrences_and_the_started_queue_snapshot() {
             .collect::<Vec<_>>(),
         ids
     );
-    assert!(app.state.view().playlists[0]
-        .tracks
-        .iter()
-        .all(|t| t.title == "Edited"));
-    assert!(app
-        .state
-        .view()
-        .session
-        .snapshot()
-        .iter()
-        .all(|t| t.title == "Original"));
+    assert!(
+        app.state.view().playlists[0]
+            .tracks
+            .iter()
+            .all(|t| t.title == "Edited")
+    );
+    assert!(
+        app.state
+            .view()
+            .session
+            .snapshot()
+            .iter()
+            .all(|t| t.title == "Original")
+    );
     app.shutdown_core().unwrap();
 }

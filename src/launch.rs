@@ -56,8 +56,8 @@ fn parsed() -> &'static (Option<bool>, Result<LaunchOptions, clap::Error>) {
         (control, LaunchOptions::try_parse_from(args))
     })
 }
-pub(crate) fn control_options(
-) -> Option<(bool, Result<&'static LaunchOptions, &'static clap::Error>)> {
+pub(crate) fn control_options()
+-> Option<(bool, Result<&'static LaunchOptions, &'static clap::Error>)> {
     let (json, result) = parsed();
     json.map(|json| (json, result.as_ref()))
 }
@@ -69,14 +69,13 @@ pub fn options() -> &'static LaunchOptions {
 }
 impl LaunchOptions {
     pub fn window_size(&self) -> [f32; 2] {
-        if self.demo {
-            if let Some((w, h)) = self.size.as_deref().and_then(|s| s.split_once('x')) {
-                if let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>()) {
-                    if w.is_finite() && h.is_finite() {
-                        return [w.max(MIN_WINDOW_SIZE[0]), h.max(MIN_WINDOW_SIZE[1])];
-                    }
-                }
-            }
+        if self.demo
+            && let Some((w, h)) = self.size.as_deref().and_then(|s| s.split_once('x'))
+            && let (Ok(w), Ok(h)) = (w.parse::<f32>(), h.parse::<f32>())
+            && w.is_finite()
+            && h.is_finite()
+        {
+            return [w.max(MIN_WINDOW_SIZE[0]), h.max(MIN_WINDOW_SIZE[1])];
         }
         [1240., 800.]
     }

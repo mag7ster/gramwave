@@ -115,10 +115,10 @@ impl Covers {
             .iter()
             .filter_map(|key| self.hints.get(key).map(|hint| (key, hint)))
             .collect();
-        if let Ok(mut file) = tempfile::NamedTempFile::new_in(root) {
-            if serde_json::to_writer(file.as_file_mut(), &entries).is_ok() {
-                let _ = file.persist(root.join("artwork-index.json"));
-            }
+        if let Ok(mut file) = tempfile::NamedTempFile::new_in(root)
+            && serde_json::to_writer(file.as_file_mut(), &entries).is_ok()
+        {
+            let _ = file.persist(root.join("artwork-index.json"));
         }
     }
 
@@ -133,22 +133,21 @@ impl Covers {
         if let Some(path) = path {
             self.wanted.push((key, path.to_owned(), None));
         }
-        if let Some(hint) = &hint {
-            if path != Some(&hint.path)
-                && path.is_none_or(|live| !self.ready.contains_key(live))
-                && !self.shown.contains_key(&key)
-            {
-                self.wanted
-                    .push((key, hint.path.clone(), Some(hint.clone())));
-            }
+        if let Some(hint) = &hint
+            && path != Some(&hint.path)
+            && path.is_none_or(|live| !self.ready.contains_key(live))
+            && !self.shown.contains_key(&key)
+        {
+            self.wanted
+                .push((key, hint.path.clone(), Some(hint.clone())));
         }
         if let Some(path) = path.filter(|path| self.ready.contains_key(*path)) {
             return Some(self.bind(key, path));
         }
-        if let Some(hint) = hint.filter(|hint| self.ready.contains_key(&hint.path)) {
-            if !self.shown.contains_key(&key) {
-                return Some(self.bind(key, &hint.path));
-            }
+        if let Some(hint) = hint.filter(|hint| self.ready.contains_key(&hint.path))
+            && !self.shown.contains_key(&key)
+        {
+            return Some(self.bind(key, &hint.path));
         }
         self.shown.get(&key).map(String::as_str)
     }
@@ -159,20 +158,18 @@ impl Covers {
             .hint
             .clone()
             .filter(|_| !self.stale.contains(path))
-        {
-            if self
+            && self
                 .hints
                 .get(&key)
                 .is_none_or(|old| old.path != hint.path || old.fingerprint != hint.fingerprint)
-            {
-                self.remove_hint(key);
-                if self.order.len() == HINTS {
-                    self.hints.remove(&self.order.remove(0));
-                }
-                self.order.push(key);
-                self.hints.insert(key, hint);
-                self.dirtied = true;
+        {
+            self.remove_hint(key);
+            if self.order.len() == HINTS {
+                self.hints.remove(&self.order.remove(0));
             }
+            self.order.push(key);
+            self.hints.insert(key, hint);
+            self.dirtied = true;
         }
         self.shown
             .entry(key)

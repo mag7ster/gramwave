@@ -1,12 +1,12 @@
 use crate::{
-    design,
+    App, Event, design,
     telegram::{CacheCategory, CacheFilter, CacheReport, CacheSelection, CacheStats},
-    tr, App, Event,
+    tr,
 };
 use eframe::egui;
 use gramwave_application::{
-    persistence::CachePolicy, playback::PlaybackState, tasks::JobClass,
-    telegram::AuthorizationState, AppError,
+    AppError, persistence::CachePolicy, playback::PlaybackState, tasks::JobClass,
+    telegram::AuthorizationState,
 };
 use std::{
     collections::HashMap,
@@ -232,35 +232,35 @@ impl App {
             }
             Err(error) => (None, Some(error)),
         };
-        if matches!(job, CacheJob::Clear) {
-            if let Some(mut pending) = self.cache.pending.take() {
-                if let Some(freed) = freed {
-                    pending.freed = Some(pending.freed.unwrap_or_default().saturating_add(freed));
-                }
-                let more = pending
-                    .remaining
-                    .categories
-                    .into_iter()
-                    .any(|selected| selected);
-                self.cache.remote_freed = pending.freed.unwrap_or_default();
-                if self.cache.remote_freed > 0 || self.cache.local_freed > 0 {
-                    self.show_cache_freed();
-                } else if error.is_none()
-                    && !more
-                    && !pending.cancelled
-                    && self.cache.clearing_local.is_empty()
-                {
-                    self.cache.notice = Some(if pending.freed.is_some() {
-                        tr("No cache files were removed.")
-                    } else {
-                        tr("Cache cleanup finished.")
-                    });
-                }
-                if error.is_none() && more {
-                    self.cache.pending = Some(pending);
-                } else if error.is_none() && !pending.cancelled {
-                    self.cache.selected.fill(false);
-                }
+        if matches!(job, CacheJob::Clear)
+            && let Some(mut pending) = self.cache.pending.take()
+        {
+            if let Some(freed) = freed {
+                pending.freed = Some(pending.freed.unwrap_or_default().saturating_add(freed));
+            }
+            let more = pending
+                .remaining
+                .categories
+                .into_iter()
+                .any(|selected| selected);
+            self.cache.remote_freed = pending.freed.unwrap_or_default();
+            if self.cache.remote_freed > 0 || self.cache.local_freed > 0 {
+                self.show_cache_freed();
+            } else if error.is_none()
+                && !more
+                && !pending.cancelled
+                && self.cache.clearing_local.is_empty()
+            {
+                self.cache.notice = Some(if pending.freed.is_some() {
+                    tr("No cache files were removed.")
+                } else {
+                    tr("Cache cleanup finished.")
+                });
+            }
+            if error.is_none() && more {
+                self.cache.pending = Some(pending);
+            } else if error.is_none() && !pending.cancelled {
+                self.cache.selected.fill(false);
             }
         }
         if let Some(error) = error.filter(|_| !matches!(job, CacheJob::Maintain(_))) {
@@ -629,13 +629,13 @@ impl App {
                             ),
                         );
                     }
-                    if self.cache.chat.is_none() {
-                        if let Some(other) = stats.chats.iter().find(|chat| chat.id == 0) {
-                            ui.weak(
-                                tr("Other chats and unassigned files · {size}")
-                                    .replace("{size}", &cache_size(other.usage.bytes)),
-                            );
-                        }
+                    if self.cache.chat.is_none()
+                        && let Some(other) = stats.chats.iter().find(|chat| chat.id == 0)
+                    {
+                        ui.weak(
+                            tr("Other chats and unassigned files · {size}")
+                                .replace("{size}", &cache_size(other.usage.bytes)),
+                        );
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui
@@ -737,7 +737,7 @@ mod tests {
         ports::{PlaybackEvent, PlayerBackend, PlayerCommand, PlayerSnapshot},
         workflow::AppEvent,
     };
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::{cell::Cell, rc::Rc, sync::mpsc};
 
     struct Player(Rc<Cell<bool>>);

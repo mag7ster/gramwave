@@ -1,7 +1,7 @@
 use crate::application::commands::AppCommand;
 use crate::identity::APP_NAME;
-use crate::{design, tr, App};
-use design::{button, Icon};
+use crate::{App, design, tr};
+use design::{Icon, button};
 use eframe::egui;
 
 mod keyboard;

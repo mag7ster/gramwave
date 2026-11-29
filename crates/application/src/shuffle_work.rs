@@ -1,11 +1,11 @@
 use crate::{
+    AppCore, AppError,
     commands::PlaylistStart,
     media::MediaTrack,
     model::Track,
     tasks::{Operation, RequestId},
     telegram::{ShuffleRanks, ShuffleSample},
     workflow::Effect,
-    AppCore, AppError,
 };
 use gramwave_domain::PlaylistOrder;
 use std::time::{Duration, Instant};
@@ -56,12 +56,12 @@ impl AppCore {
     }
 
     fn warm_shuffle(&mut self, chat: i64, effects: &mut Vec<Effect>) {
-        if let Some(source) = self.shuffle_start_source(chat) {
-            if !self.shuffle_work.cache.iter().any(|(key, range, sample)| {
+        if let Some(source) = self.shuffle_start_source(chat)
+            && !self.shuffle_work.cache.iter().any(|(key, range, sample)| {
                 *key == source && range.is_none() && !sample.tracks.is_empty()
-            }) {
-                self.request_shuffle(source, None, effects);
-            }
+            })
+        {
+            self.request_shuffle(source, None, effects);
         }
     }
 
@@ -158,12 +158,10 @@ impl AppCore {
             .shuffle_work
             .start
             .take_if(|start| start.deadline <= now)
+            && let Some(track) = self.finish_shuffle_start(start.source.0, start.order, Vec::new())
         {
-            if let Some(track) = self.finish_shuffle_start(start.source.0, start.order, Vec::new())
-            {
-                self.prepare_playback(track, effects);
-                self.persistence_effect(effects);
-            }
+            self.prepare_playback(track, effects);
+            self.persistence_effect(effects);
         }
     }
 

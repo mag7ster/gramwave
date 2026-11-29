@@ -1,4 +1,4 @@
-use crate::{adapters::source_chat, tr, App, Event};
+use crate::{App, Event, adapters::source_chat, tr};
 use gramwave_application::tasks::JobClass;
 
 impl App {

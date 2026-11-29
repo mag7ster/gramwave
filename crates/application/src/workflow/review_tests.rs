@@ -1,4 +1,5 @@
 use crate::{
+    AppCore, AppError,
     commands::AppCommand,
     library::LibraryCommand,
     media::MediaTrack,
@@ -8,7 +9,6 @@ use crate::{
     tasks::{Operation, RequestId},
     telegram::{AuthRequest, AuthorizationState, MediaPage, TelegramUpdate},
     workflow::{AppEvent, Effect, PreparedPlayback},
-    AppCore, AppError,
 };
 use std::time::Instant;
 
@@ -190,9 +190,10 @@ fn repeated_code_refreshes_resend_deadline_but_repeated_ready_keeps_scan_positio
     });
     let before = core.offline().policies[&42].clone();
     assert_eq!(before.head[0].cursor, 50);
-    assert!(core
-        .event(AppEvent::Authorization(AuthorizationState::Ready))
-        .is_empty());
+    assert!(
+        core.event(AppEvent::Authorization(AuthorizationState::Ready))
+            .is_empty()
+    );
     assert_eq!(core.offline().policies[&42], before);
 }
 
@@ -225,9 +226,11 @@ fn failed_preparation_from_before_live_edit_retries_and_rejects_other_job_ids() 
     assert!(old.cancel.is_cancelled());
     assert_ne!(retry.key(), old.key());
     assert!(revision > old_revision);
-    assert!(effects
-        .iter()
-        .all(|effect| !matches!(effect, Effect::Error(_))));
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, Effect::Error(_)))
+    );
     assert_eq!(target.title, original.title);
     assert_eq!(
         core.view().playlists[0].tracks[0].title,
@@ -244,13 +247,14 @@ fn failed_preparation_from_before_live_edit_retries_and_rejects_other_job_ids() 
             generation: retry.generation,
         },
     ] {
-        assert!(core
-            .event(AppEvent::PlaybackPrepared {
+        assert!(
+            core.event(AppEvent::PlaybackPrepared {
                 request,
                 revision,
                 result: Err(AppError::Timeout("stale preparation")),
             })
-            .is_empty());
+            .is_empty()
+        );
     }
     assert!(core.playback().state().loading());
     let effects = core.event(AppEvent::PlaybackPrepared {
@@ -270,9 +274,11 @@ fn failed_preparation_from_before_live_edit_retries_and_rejects_other_job_ids() 
 fn native_stop_submission_failure_cancels_preparation_and_rejects_late_success() {
     let mut core = AppCore::new(State::default());
     let effects = core.command(AppCommand::StartSession(vec![song()], 0));
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Stop))));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Stop)))
+    );
     let (operation, track, revision) = preparation(&effects);
     let error = AppError::Player("mpv worker is closed".into());
     let effects = core.event(AppEvent::Player(PlaybackEvent::Failed(error.clone())));
@@ -284,8 +290,8 @@ fn native_stop_submission_failure_cancels_preparation_and_rejects_late_success()
         "failed Stop must prevent later preparation from loading a file"
     );
     assert_eq!(core.playback().state(), PlaybackState::Failed);
-    assert!(core
-        .event(AppEvent::PlaybackPrepared {
+    assert!(
+        core.event(AppEvent::PlaybackPrepared {
             request: operation.key(),
             revision,
             result: Ok(PreparedPlayback {
@@ -293,7 +299,8 @@ fn native_stop_submission_failure_cancels_preparation_and_rejects_late_success()
                 path: Some("late-success".into()),
             }),
         })
-        .is_empty());
+        .is_empty()
+    );
     assert_eq!(core.playback().state(), PlaybackState::Failed);
 }
 

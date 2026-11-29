@@ -5,7 +5,7 @@ use gramwave_application::tasks::Scheduler;
 use rodio::mixer::MixerSource;
 use serde_json::json;
 use std::{
-    sync::{mpsc, Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -41,13 +41,15 @@ fn mp3_seeks_through_loopback_before_the_range_arrives() {
 
     player.command(PlayerCommand::Seek(6.)).unwrap();
     let offset = fixture.requested_seek();
-    assert!(capture_for(
-        &player,
-        &mut output,
-        &mut events,
-        Duration::from_millis(150)
-    )
-    .is_none());
+    assert!(
+        capture_for(
+            &player,
+            &mut output,
+            &mut events,
+            Duration::from_millis(150)
+        )
+        .is_none()
+    );
     assert!(player.snapshot().seeking);
     assert!(player.snapshot().checkpoint_position.is_none());
     assert_eq!(events, vec![PlaybackEvent::Loaded]);
@@ -55,10 +57,12 @@ fn mp3_seeks_through_loopback_before_the_range_arrives() {
     *fixture.ready_range.lock().unwrap() = Some(offset);
     let resumed = capture(&player, &mut output, &mut events).unwrap();
     assert!(signal_power(&resumed, 44100, 880.) > 5.);
-    assert!(player
-        .snapshot()
-        .checkpoint_position
-        .is_some_and(|pos| (pos - 6.).abs() < 0.3));
+    assert!(
+        player
+            .snapshot()
+            .checkpoint_position
+            .is_some_and(|pos| (pos - 6.).abs() < 0.3)
+    );
 
     player.command(PlayerCommand::Seek(3.)).unwrap();
     fixture.requested_seek();
@@ -99,13 +103,15 @@ fn streamed_vbr_checkpoint_waits_for_data_and_can_be_replaced() {
             .unwrap(),
         0
     );
-    assert!(capture_for(
-        &player,
-        &mut output,
-        &mut events,
-        Duration::from_millis(150)
-    )
-    .is_none());
+    assert!(
+        capture_for(
+            &player,
+            &mut output,
+            &mut events,
+            Duration::from_millis(150)
+        )
+        .is_none()
+    );
     assert!(player.snapshot().seeking && player.snapshot().checkpoint_position.is_none());
 
     player.command(PlayerCommand::Stop).unwrap();
@@ -115,22 +121,26 @@ fn streamed_vbr_checkpoint_waits_for_data_and_can_be_replaced() {
     events.clear();
 
     player.command(load(3500)).unwrap();
-    assert!(capture_for(
-        &player,
-        &mut output,
-        &mut events,
-        Duration::from_millis(150)
-    )
-    .is_none());
+    assert!(
+        capture_for(
+            &player,
+            &mut output,
+            &mut events,
+            Duration::from_millis(150)
+        )
+        .is_none()
+    );
     assert!(events.is_empty());
     *fixture.ready_range.lock().unwrap() = Some(PREFIX);
     let pcm = capture(&player, &mut output, &mut events).unwrap();
     assert!(signal_power(&pcm, 44100, 440.) > 5.);
     assert_eq!(events, vec![PlaybackEvent::Loaded]);
-    assert!(player
-        .snapshot()
-        .checkpoint_position
-        .is_some_and(|p| (p - 3.5).abs() < 0.3));
+    assert!(
+        player
+            .snapshot()
+            .checkpoint_position
+            .is_some_and(|p| (p - 3.5).abs() < 0.3)
+    );
     player.shutdown(Duration::from_secs(1)).unwrap();
 }
 
@@ -299,7 +309,10 @@ fn seek_partial(raw: &[u8], target: f64, frequency: f64) {
         );
         let actual = signal_power(&samples, rate, frequency);
         let other = signal_power(&samples, rate, if frequency == 440. { 880. } else { 440. });
-        assert!(actual > 4. * other && actual > 5., "seek {target}s reported {resumed}s, but spectral amplitudes were {actual:.1} at {frequency}Hz and {other:.1} at the other tone");
+        assert!(
+            actual > 4. * other && actual > 5.,
+            "seek {target}s reported {resumed}s, but spectral amplitudes were {actual:.1} at {frequency}Hz and {other:.1} at the other tone"
+        );
         assert!(fixture.requests.try_iter().all(|offset| offset <= PREFIX));
     });
     cancel.cancel();
@@ -432,9 +445,12 @@ fn streamed_next_prepares_before_eof_and_survives_late_data() {
         while Instant::now() < deadline && !playback_events.contains(&expected) {
             output.by_ref().take(256).for_each(drop);
             playback_events.extend(player.drain());
-            assert!(!playback_events
-                .iter()
-                .any(|event| matches!(event, PlaybackEvent::Finished | PlaybackEvent::Failed(_))));
+            assert!(
+                !playback_events.iter().any(|event| matches!(
+                    event,
+                    PlaybackEvent::Finished | PlaybackEvent::Failed(_)
+                ))
+            );
             if prefix == 0 && fixture.requests.try_recv().is_ok() {
                 // Promotion changes priority while the first bytes are missing.
                 assert!(!playback_events.contains(&expected));

@@ -1,6 +1,6 @@
 use crate::adapters::tray::{Event as TrayEvent, Tray};
 use crate::application::commands::AppCommand;
-use crate::{design, tr, App, RepeatMode};
+use crate::{App, RepeatMode, design, tr};
 use eframe::egui;
 use std::time::{Duration, Instant};
 
@@ -48,12 +48,12 @@ impl App {
         let events = self.player.as_ref().map(|p| p.drain()).unwrap_or_default();
         let generation = self.state.playback().generation();
         for event in events {
-            if event == PlaybackEvent::Loaded {
-                if let Some((id, path)) = self.local_playback.take() {
-                    self.core_event(
-                        gramwave_application::workflow::AppEvent::LocalPlaybackUsed { id, path },
-                    );
-                }
+            if event == PlaybackEvent::Loaded
+                && let Some((id, path)) = self.local_playback.take()
+            {
+                self.core_event(
+                    gramwave_application::workflow::AppEvent::LocalPlaybackUsed { id, path },
+                );
             }
             self.core_event(gramwave_application::workflow::AppEvent::Player(event));
             if self.state.playback().generation() != generation {
@@ -743,20 +743,20 @@ impl App {
             server.stop();
         }
         let mut errors = Vec::new();
-        if let Some(mut player) = self.player.take() {
-            if let Err(e) = player.shutdown(remaining()) {
-                errors.push(e.to_string());
-            }
+        if let Some(mut player) = self.player.take()
+            && let Err(e) = player.shutdown(remaining())
+        {
+            errors.push(e.to_string());
         }
-        if let Some(tg) = &self.tg {
-            if let Err(e) = tg.shutdown(remaining()) {
-                errors.push(e.to_string());
-            }
+        if let Some(tg) = &self.tg
+            && let Err(e) = tg.shutdown(remaining())
+        {
+            errors.push(e.to_string());
         }
-        if let Some(server) = &mut self.server {
-            if let Err(e) = server.shutdown(remaining()) {
-                errors.push(e.to_string());
-            }
+        if let Some(server) = &mut self.server
+            && let Err(e) = server.shutdown(remaining())
+        {
+            errors.push(e.to_string());
         }
         if let Err(e) = self.tasks.shutdown(remaining()) {
             errors.push(e.to_string());
@@ -817,9 +817,10 @@ mod tests {
         let commands = dispatch(&mut app, false, false, false, TrayEvent::Toggle(None));
         assert!(!commands.contains(&Window::Focus));
         assert!(!commands.contains(&Window::Close));
-        assert!(app
-            .show_requested
-            .swap(false, std::sync::atomic::Ordering::Relaxed));
+        assert!(
+            app.show_requested
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
+        );
 
         for (focused, minimized) in [(false, false), (true, true)] {
             let commands = dispatch(&mut app, true, focused, minimized, TrayEvent::Toggle(None));
@@ -869,9 +870,11 @@ mod tests {
         output.textures_delta.clear();
         assert!(app.hidden);
         assert!(app.tray_focus.is_none());
-        assert!(output.viewport_output[&egui::ViewportId::ROOT]
-            .commands
-            .contains(&Window::Close));
+        assert!(
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&Window::Close)
+        );
     }
 
     #[test]

@@ -147,10 +147,10 @@ impl Selection {
         {
             let present: HashSet<_> = (0..tracks.len()).map(key_at).collect();
             self.keys.retain(|key| present.contains(key));
-            if let Some(press) = self.press.as_mut().filter(|press| press.scope == scope) {
-                if let Some(base) = &mut press.base {
-                    base.keys.retain(|key| present.contains(key));
-                }
+            if let Some(press) = self.press.as_mut().filter(|press| press.scope == scope)
+                && let Some(base) = &mut press.base
+            {
+                base.keys.retain(|key| present.contains(key));
             }
             if self.keys.is_empty() {
                 self.clear(ctx);

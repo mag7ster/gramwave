@@ -1,5 +1,5 @@
 //! Deterministic, account-free visual fixtures; only --demo activates them.
-use crate::{tr, App, Playlist, RepeatMode, RetryAction, State};
+use crate::{App, Playlist, RepeatMode, RetryAction, State, tr};
 use gramwave_application::model::Track;
 pub fn state() -> State {
     State { playlists: (0..5).map(|i| Playlist {

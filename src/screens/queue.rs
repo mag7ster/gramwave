@@ -1,16 +1,16 @@
 use super::{
-    art,
-    keyboard::{self, empty_label, focus_outline, ListNavigation, MenuItems},
+    TRACK_ROW_PADDING, WorkspacePane, art,
+    keyboard::{self, ListNavigation, MenuItems, empty_label, focus_outline},
     list_scroll_area, paint_current_track_marker, queue_scroll, selection, track_list_frame,
-    track_menu_button, track_more_button, WorkspacePane, TRACK_ROW_PADDING,
+    track_menu_button, track_more_button,
 };
 use crate::application::commands::AppCommand;
-use crate::{design, tr, App};
-use design::{button, Icon};
+use crate::{App, design, tr};
+use design::{Icon, button};
 use eframe::egui;
 use gramwave_domain::{
-    playback::{QueueRangeEdit, QueueTimeline},
     QueueEntryId,
+    playback::{QueueRangeEdit, QueueTimeline},
 };
 use std::collections::HashSet;
 
@@ -503,16 +503,16 @@ impl App {
                     expected: range.map(|i| (i, queue.get(i).unwrap().entry_id)).collect(),
                     now,
                 };
-                if lifted.is_none() && allow_drag {
-                    if let Some(row) = self
+                if lifted.is_none()
+                    && allow_drag
+                    && let Some(row) = self
                         .keyboard
                         .queue_delete(ui.ctx())
                         .and_then(|id| (0..queue.len()).find(|&i| key_at(i) == id))
-                    {
-                        let range = self.selection.queue_range().unwrap_or(row..=row);
-                        removed_range = Some((key, *range.start()));
-                        action = Some(remove(range));
-                    }
+                {
+                    let range = self.selection.queue_range().unwrap_or(row..=row);
+                    removed_range = Some((key, *range.start()));
+                    action = Some(remove(range));
                 }
                 let palette = design::colors(ui);
                 if let Some(lifted) = &lifted {
@@ -889,10 +889,10 @@ impl App {
             self.execute(action);
             if let Some(id) = selected {
                 let queue = self.state.view().session.timeline();
-                if let Some(index) = queue.current_index() {
-                    if queue.get(index).is_some_and(|entry| entry.entry_id == id) {
-                        follow.selected((id, index), target, frame_time);
-                    }
+                if let Some(index) = queue.current_index()
+                    && queue.get(index).is_some_and(|entry| entry.entry_id == id)
+                {
+                    follow.selected((id, index), target, frame_time);
                 }
             }
             if let Some((key, start)) = removed_range {

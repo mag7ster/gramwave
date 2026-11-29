@@ -1,14 +1,14 @@
 use super::scroll_anchor::ScrollAnchor;
 use super::{
-    art, chat_title_galley, clock, clock_width, full_menu_button, horizontal_slot,
-    keyboard::{self, empty_label, focus_outline, ListNavigation, MenuItems},
+    TRACK_ARTWORK_SIZE, TRACK_ROW_PADDING, TRACK_SCROLL_GUTTER, WorkspacePane, art,
+    chat_title_galley, clock, clock_width, full_menu_button, horizontal_slot,
+    keyboard::{self, ListNavigation, MenuItems, empty_label, focus_outline},
     layout_fraction, list_scroll_area, paint_current_track_marker, search_field, selection,
-    show_chat_title, track_list_frame, track_menu_button, track_more_button, WorkspacePane,
-    TRACK_ARTWORK_SIZE, TRACK_ROW_PADDING, TRACK_SCROLL_GUTTER,
+    show_chat_title, track_list_frame, track_menu_button, track_more_button,
 };
 use crate::application::commands::AppCommand;
-use crate::{design, tr, App};
-use design::{button, Icon};
+use crate::{App, design, tr};
+use design::{Icon, button};
 use eframe::egui;
 use gramwave_application::commands::PlaylistStart;
 use gramwave_domain::{PlaylistOrder, TrackId};
@@ -650,11 +650,7 @@ impl App {
                     } else {
                         let offset = held_current.and_then(|held| {
                             old.visible.offset(stride, max, |key| {
-                                if *key == held {
-                                    find(key)
-                                } else {
-                                    None
-                                }
+                                if *key == held { find(key) } else { None }
                             })
                         });
                         held_current = held_current.filter(|_| offset.is_some());

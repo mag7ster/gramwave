@@ -1,8 +1,8 @@
 use crate::{
+    AppError,
     offline::OfflineCore,
     tasks::{Operation, RequestId},
     workflow::Effect,
-    AppError,
 };
 use gramwave_domain::TrackId;
 use std::{
@@ -117,17 +117,18 @@ impl OfflineCore {
         if !online {
             return effects;
         }
-        if self.work.scan.is_none() && self.work.scan_retry.is_none_or(|at| at <= now) {
-            if let Some((chat, kind, cursor)) = self.next_scan() {
-                let op = Operation::new(self.work.generation);
-                self.work.scan = Some((op.clone(), chat, kind));
-                effects.push(Effect::ScanOffline {
-                    operation: op,
-                    chat,
-                    kind,
-                    cursor,
-                });
-            }
+        if self.work.scan.is_none()
+            && self.work.scan_retry.is_none_or(|at| at <= now)
+            && let Some((chat, kind, cursor)) = self.next_scan()
+        {
+            let op = Operation::new(self.work.generation);
+            self.work.scan = Some((op.clone(), chat, kind));
+            effects.push(Effect::ScanOffline {
+                operation: op,
+                chat,
+                kind,
+                cursor,
+            });
         }
         let pending: Vec<_> = self
             .data

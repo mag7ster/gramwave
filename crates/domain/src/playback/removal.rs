@@ -19,11 +19,7 @@ struct Fragment {
 
 impl Fragment {
     fn anchors(&self, right: bool) -> &[QueueEntryId] {
-        if right {
-            &self.right
-        } else {
-            &self.left
-        }
+        if right { &self.right } else { &self.left }
     }
 
     fn restore(self, list: &mut Vec<QueueEntryId>, pending: &[&QueueRemoval]) {
@@ -362,9 +358,11 @@ mod tests {
             .iter()
             .map(|&(index, id)| (index + 1, id))
             .collect();
-        assert!(session
-            .remove_timeline_rows(&invalid, std::iter::empty::<&QueueRemoval>())
-            .is_none());
+        assert!(
+            session
+                .remove_timeline_rows(&invalid, std::iter::empty::<&QueueRemoval>())
+                .is_none()
+        );
         let removal = session
             .remove_timeline_rows(&selected, std::iter::empty::<&QueueRemoval>())
             .unwrap();

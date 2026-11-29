@@ -1,9 +1,9 @@
-use super::telegram_mapping::{search_messages_request, search_page, track, MEDIA_FILTERS};
+use super::telegram_mapping::{MEDIA_FILTERS, search_messages_request, search_page, track};
 use crate::{domain::MediaKind, model::Playlist, telegram::Telegram};
 use gramwave_application::{
-    library::ChatCatalog, media::MediaPlaylist, telegram::is_channel_direct_messages, AppError,
+    AppError, library::ChatCatalog, media::MediaPlaylist, telegram::is_channel_direct_messages,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -41,12 +41,11 @@ pub(crate) fn ready_playlist_tracks(
 ) -> Vec<gramwave_application::media::MediaTrack> {
     let mut tracks = Vec::new();
     for (kind, filter) in MEDIA_FILTERS.into_iter().enumerate() {
-        if playlist.filters[kind] {
-            if let Some(batch) = tg.ready_playlist_head(playlist.id, filter) {
-                if let Ok(head) = head_tracks(playlist.id, &batch) {
-                    tracks.extend(head);
-                }
-            }
+        if playlist.filters[kind]
+            && let Some(batch) = tg.ready_playlist_head(playlist.id, filter)
+            && let Ok(head) = head_tracks(playlist.id, &batch)
+        {
+            tracks.extend(head);
         }
     }
     tracks
@@ -211,10 +210,10 @@ pub async fn search_chats(
             Err(e) => error = Some(e),
         }
     }
-    if chats.is_empty() {
-        if let Some(e) = error {
-            return Err(e);
-        }
+    if chats.is_empty()
+        && let Some(e) = error
+    {
+        return Err(e);
     }
     Ok(chats)
 }

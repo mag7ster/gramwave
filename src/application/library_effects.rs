@@ -1,11 +1,11 @@
 //! Execute library effects with native services; decisions live in LibraryCore.
 use crate::{App, Event, RetryAction};
 use gramwave_application::{
+    AppError,
     core::LibraryPatch,
     library::{LibraryEffect, LibraryEvent, LibraryRetry},
     tasks::JobClass,
     workflow::AppEvent,
-    AppError,
 };
 
 impl App {
@@ -204,18 +204,19 @@ impl App {
                                 wake.wake();
                             }
                         };
-                        if refresh && playlist.url.is_empty() {
-                            if let Ok(url) = tg.chat_url(playlist.id, &cancel).await {
-                                publish(LibraryEvent::Patch {
-                                    request,
-                                    patch: LibraryPatch {
-                                        chat: playlist.id,
-                                        url: Some(url),
-                                        ..Default::default()
-                                    }
-                                    .into(),
-                                });
-                            }
+                        if refresh
+                            && playlist.url.is_empty()
+                            && let Ok(url) = tg.chat_url(playlist.id, &cancel).await
+                        {
+                            publish(LibraryEvent::Patch {
+                                request,
+                                patch: LibraryPatch {
+                                    chat: playlist.id,
+                                    url: Some(url),
+                                    ..Default::default()
+                                }
+                                .into(),
+                            });
                         }
                         let publish_patch = |patch| publish(LibraryEvent::Patch { request, patch });
                         let result = if refresh {

@@ -184,13 +184,14 @@ fn playlist_selection_rebuilds_queue_and_previous_returns_to_preceding_row() {
     let old_entry = app.state.view().session.remaining()[0].entry_id;
     apply(&mut app, Request::Select { row: 5 });
     assert_eq!(app.state.view().session.remaining().len(), 35);
-    assert!(!app
-        .state
-        .view()
-        .session
-        .snapshot()
-        .iter()
-        .any(|t| t.entry_id == old_entry));
+    assert!(
+        !app.state
+            .view()
+            .session
+            .snapshot()
+            .iter()
+            .any(|t| t.entry_id == old_entry)
+    );
     for message in [3, 2] {
         let status = apply(&mut app, Request::Previous);
         assert_eq!(status["current"]["message_id"], message);

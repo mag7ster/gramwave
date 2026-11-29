@@ -77,10 +77,12 @@ fn cli_arguments_are_explicit_and_validated_before_connecting() {
     };
     assert_eq!(rows.len(), 2);
     assert_eq!((rows[1].first, rows[1].last), (5, 8));
-    assert!(parse(&args(&["--help"]))
-        .unwrap_err()
-        .to_string()
-        .contains("queue-play"));
+    assert!(
+        parse(&args(&["--help"]))
+            .unwrap_err()
+            .to_string()
+            .contains("queue-play")
+    );
     for words in [["--json", "quit"], ["quit", "--json"]] {
         assert!(parse(&args(&words)).unwrap().is_none());
     }

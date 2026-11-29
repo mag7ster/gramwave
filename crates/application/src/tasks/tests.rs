@@ -39,9 +39,11 @@ fn bounded_queue_rejects_without_blocking_and_delivers_cancellation() {
         );
     }
     scheduler.shutdown(Duration::from_secs(1)).unwrap();
-    assert!(scheduler
-        .submit(JobClass::Interactive, 0, async { Ok(()) })
-        .is_err());
+    assert!(
+        scheduler
+            .submit(JobClass::Interactive, 0, async { Ok(()) })
+            .is_err()
+    );
 }
 
 #[test]

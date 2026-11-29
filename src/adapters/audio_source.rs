@@ -1,8 +1,9 @@
 use http_body_util::{BodyExt, Empty};
 use hyper::{
+    Method, Request, Response, StatusCode,
     body::{Bytes, Incoming},
     client::conn::http1,
-    header, Method, Request, Response, StatusCode,
+    header,
 };
 use hyper_util::rt::TokioIo;
 use std::{

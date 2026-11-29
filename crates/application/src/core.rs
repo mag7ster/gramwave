@@ -179,14 +179,14 @@ impl AppCore {
             CoreCommand::ToggleChatPin(id) => return self.reduce_library(Library::TogglePin(id)),
             CoreCommand::MergeChat(p) => return self.reduce_library(Library::MergeChat(p)),
             CoreCommand::Patch(p, protected) => {
-                return self.reduce_library(Library::Patch(p, protected))
+                return self.reduce_library(Library::Patch(p, protected));
             }
             CoreCommand::Filters(id, filters) => {
-                return self.reduce_library(Library::Filters(id, filters))
+                return self.reduce_library(Library::Filters(id, filters));
             }
             CoreCommand::Recover(id) => return self.reduce_library(Library::Recover(id)),
             CoreCommand::Delete(id, messages) => {
-                return self.reduce_library(Library::Delete(id, messages))
+                return self.reduce_library(Library::Delete(id, messages));
             }
             CoreCommand::Volume(value) => Playback::Volume(value),
             CoreCommand::Shuffle(value) => Playback::Shuffle(value),

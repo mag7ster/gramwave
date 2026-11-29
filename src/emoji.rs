@@ -1,11 +1,10 @@
 use crate::{
-    adapters::emoji::{self, EmojiAsset},
     App, Event,
+    adapters::emoji::{self, EmojiAsset},
 };
 use eframe::egui::{
-    self,
+    self, Color32, FontId, Rect, Vec2,
     text::{CCursor, LayoutJob},
-    Color32, FontId, Rect, Vec2,
 };
 use gramwave_application::{
     model::{Caption, CaptionLink, EmojiStatus},
@@ -599,12 +598,14 @@ mod tests {
             .load();
         for cluster in ["👍🏽", "🇷🇺", "👩‍💻"] {
             let picture = font.render(cluster, 72).unwrap();
-            assert!(picture
-                .rgba
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| pixel[3] != 0 && pixel[0] != pixel[1]));
+            assert!(
+                picture
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|pixel| pixel[3] != 0 && pixel[0] != pixel[1])
+            );
         }
     }
 
@@ -677,13 +678,15 @@ mod tests {
         };
         frame(vec![egui::Event::PointerMoved(click), pointer(true)]);
         let output = frame(vec![pointer(false)]);
-        assert!(output
-            .platform_output
-            .commands
-            .iter()
-            .any(|command| matches!(command,
-                egui::OutputCommand::OpenUrl(url) if url.url == "https://example.com/programme"
-            )));
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command,
+                    egui::OutputCommand::OpenUrl(url) if url.url == "https://example.com/programme"
+                ))
+        );
     }
 
     #[test]

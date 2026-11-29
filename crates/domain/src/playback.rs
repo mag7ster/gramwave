@@ -1,6 +1,6 @@
 //! Queue occurrences live once. Navigation and original order reference stable occurrence IDs.
 use crate::model::{QueueEntry, QueueEntryId, TrackMetadata};
-use rand::{seq::SliceRandom, Rng};
+use rand::{Rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 mod continuation;
@@ -445,15 +445,13 @@ impl Session {
         let mut cycle = self.order.clone();
         if shuffle {
             cycle.shuffle(&mut rand::thread_rng());
-            if let (Some(current), Some(first)) = (self.current(), cycle.first()) {
-                if same(current, &self.entries[first]) {
-                    if let Some(index) = cycle
-                        .iter()
-                        .position(|id| !same(current, &self.entries[id]))
-                    {
-                        cycle.swap(0, index);
-                    }
-                }
+            if let (Some(current), Some(first)) = (self.current(), cycle.first())
+                && same(current, &self.entries[first])
+                && let Some(index) = cycle
+                    .iter()
+                    .position(|id| !same(current, &self.entries[id]))
+            {
+                cycle.swap(0, index);
             }
         }
         cycle

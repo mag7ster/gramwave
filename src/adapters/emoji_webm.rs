@@ -1,12 +1,12 @@
 use super::emoji::{Animation, FPS, MAX_FILE, MAX_FRAMES, SIZE};
 use eframe::egui::ColorImage;
-use image::{imageops, RgbaImage};
+use image::{RgbaImage, imageops};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use webm_iterable::{
-    matroska_spec::{Master, MatroskaSpec::*},
     WebmIterator,
+    matroska_spec::{Master, MatroskaSpec::*},
 };
 
 mod vp9;
@@ -272,15 +272,19 @@ mod tests {
         assert_eq!(first[center + 14].a(), 255);
         assert_eq!(last[center + 14].a(), 0);
         assert_eq!(last[center + 48].a(), 255);
-        assert!(first[center + 6..center + 11]
-            .iter()
-            .any(|pixel| (96..=160).contains(&pixel.a())));
+        assert!(
+            first[center + 6..center + 11]
+                .iter()
+                .any(|pixel| (96..=160).contains(&pixel.a()))
+        );
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(decode(EDGE.to_vec(), &cancel).await.is_none());
-        assert!(decode(EDGE[..30].to_vec(), &CancellationToken::new())
-            .await
-            .is_none());
+        assert!(
+            decode(EDGE[..30].to_vec(), &CancellationToken::new())
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

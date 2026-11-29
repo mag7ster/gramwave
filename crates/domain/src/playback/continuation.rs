@@ -1,5 +1,5 @@
 use super::{PlaylistOrder, QueueEntry, QueueEntryId, Session, TrackMetadata};
-use rand::{seq::SliceRandom, Rng};
+use rand::{Rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -66,11 +66,7 @@ fn frontier(cursors: [Option<i64>; 3], order: PlaylistOrder) -> i64 {
 
 impl OrderedWindow {
     fn cursors(&self, before: bool) -> [Option<i64>; 3] {
-        if before {
-            self.before
-        } else {
-            self.after
-        }
+        if before { self.before } else { self.after }
     }
 }
 
@@ -168,20 +164,20 @@ impl Session {
             .next_page(order)
             .is_some()
             .then_some(continuation);
-        if let Some(continuation) = &mut self.continuation {
-            if order.key(selected) >= frontier {
-                continuation.samples.insert(
-                    selected,
-                    Sample {
-                        id: current.entry_id,
-                        held: false,
-                        fixed: false,
-                    },
-                );
-                if !shuffle {
-                    self.open_ordered_window();
-                    self.rebuild_ordered();
-                }
+        if let Some(continuation) = &mut self.continuation
+            && order.key(selected) >= frontier
+        {
+            continuation.samples.insert(
+                selected,
+                Sample {
+                    id: current.entry_id,
+                    held: false,
+                    fixed: false,
+                },
+            );
+            if !shuffle {
+                self.open_ordered_window();
+                self.rebuild_ordered();
             }
         }
         Some(current)

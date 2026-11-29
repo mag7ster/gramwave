@@ -1,7 +1,7 @@
-use crate::{application, streaming, telegram, tr, Track};
+use crate::{Track, application, streaming, telegram, tr};
 use eframe::egui;
-use gramwave_application::telegram::TelegramUpdate;
 use gramwave_application::AppCore;
+use gramwave_application::telegram::TelegramUpdate;
 #[cfg(test)]
 use std::time::Duration;
 use std::{path::PathBuf, sync::mpsc};
@@ -284,11 +284,11 @@ impl DesktopApp {
     }
     pub(crate) fn persist(&mut self) {
         let changes = self.state.take_changes();
-        if let Some(db) = &self.db {
-            if let Err(error) = db.apply(changes.clone()) {
-                self.state.retain_changes(changes);
-                self.error = error.to_string();
-            }
+        if let Some(db) = &self.db
+            && let Err(error) = db.apply(changes.clone())
+        {
+            self.state.retain_changes(changes);
+            self.error = error.to_string();
         }
     }
     pub(crate) fn library_command(
@@ -623,10 +623,10 @@ impl DesktopApp {
     }
     pub(crate) fn process(&mut self, ctx: &egui::Context) -> usize {
         let mut processed = 0;
-        if let Some((generation, status)) = self.progress.take() {
-            if generation == self.state.offline().generation() {
-                self.status = status;
-            }
+        if let Some((generation, status)) = self.progress.take()
+            && generation == self.state.offline().generation()
+        {
+            self.status = status;
         }
         if let Some(error) = self.db.as_ref().and_then(|db| db.error()) {
             self.error_retry = None;
@@ -641,10 +641,10 @@ impl DesktopApp {
         }
         for update in updates {
             processed += 1;
-            if let TelegramUpdate::File(file) = &update {
-                if let Some(path) = file.path.as_deref().filter(|_| file.complete) {
-                    self.covers.get_mut().file_ready(path);
-                }
+            if let TelegramUpdate::File(file) = &update
+                && let Some(path) = file.path.as_deref().filter(|_| file.complete)
+            {
+                self.covers.get_mut().file_ready(path);
             }
             match update {
                 TelegramUpdate::Authorization(state) => self.core_event(

@@ -39,9 +39,10 @@ fn playlist_filter_buttons_match_across_layouts() {
         for row in rows {
             assert!((row.left() - left).abs() < 2. && (row.right() - right).abs() < 2.);
         }
-        assert!(rows
-            .windows(2)
-            .all(|rows| (rows[0].bottom() - rows[1].top()).abs() < 1.));
+        assert!(
+            rows.windows(2)
+                .all(|rows| (rows[0].bottom() - rows[1].top()).abs() < 1.)
+        );
 
         let voice = egui::pos2(right - 2., positions[2].y);
         h.frame(vec![egui::Event::PointerMoved(voice)]);
@@ -1143,16 +1144,20 @@ fn playlist_menu_buttons_fill_the_rows_and_highlight_both_actions() {
         && rect.stroke.color == palette.selected
         && rect.stroke.width > 0.
         && rect.stroke_kind == egui::StrokeKind::Inside));
-    assert!(hover(&mut h, reverse)
-        .iter()
-        .any(|rect| rect.fill == palette.selected && rect.rect == reverse_face.rect));
+    assert!(
+        hover(&mut h, reverse)
+            .iter()
+            .any(|rect| rect.fill == palette.selected && rect.rect == reverse_face.rect)
+    );
 
     let below = egui::pos2(append.x, row.rect.bottom() + 0.5);
-    assert!(hover(&mut h, below)
-        .iter()
-        .any(|rect| rect.fill == palette.selected
-            && rect.rect.contains(below)
-            && rect.rect.contains(append)));
+    assert!(
+        hover(&mut h, below)
+            .iter()
+            .any(|rect| rect.fill == palette.selected
+                && rect.rect.contains(below)
+                && rect.rect.contains(append))
+    );
     h.click(below);
     assert_eq!(h.app.state.view().session.remaining().len(), 2);
 }
@@ -1301,10 +1306,12 @@ fn playlist_sort_holds_the_current_row_before_scrolling_and_through_history_load
             next: 149,
         }),
     });
-    assert!(h.app.state.view().playlists[0]
-        .tracks
-        .iter()
-        .any(|track| track.message == 140));
+    assert!(
+        h.app.state.view().playlists[0]
+            .tracks
+            .iter()
+            .any(|track| track.message == 140)
+    );
     assert_position(&mut h);
 
     h.app.playlist_order = PlaylistOrder::NewestFirst;

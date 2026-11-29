@@ -1,11 +1,11 @@
 use crate::{
+    AppCore, AppError,
     commands::AppCommand,
     model::{Playlist, State, Track},
     ports::{PlaybackEvent, PlayerCommand, PlayerSnapshot},
     tasks::Operation,
     telegram::MediaPage,
     workflow::{AppEvent, Effect},
-    AppCore, AppError,
 };
 use gramwave_domain::{MediaKind, RepeatMode};
 use std::time::Instant;
@@ -69,10 +69,12 @@ fn page_request(core: &mut AppCore, expected: (i64, usize, i64)) -> Operation {
         });
     let page = pages.next().expect("request the next queue page");
     assert!(pages.next().is_none());
-    assert!(!core
-        .pump(Instant::now(), true)
-        .into_iter()
-        .any(|effect| matches!(effect, Effect::QueuePage { .. })));
+    assert!(
+        !core
+            .pump(Instant::now(), true)
+            .into_iter()
+            .any(|effect| matches!(effect, Effect::QueuePage { .. }))
+    );
     page
 }
 
@@ -266,11 +268,13 @@ fn continuation_restores_buffered_pages_and_deferred_tracks() {
         request: request.key(),
         result: Ok(MediaPage {
             newest: 64,
-            tracks: vec![Track {
-                kind: MediaKind::Document,
-                ..track(64)
-            }
-            .into()],
+            tracks: vec![
+                Track {
+                    kind: MediaKind::Document,
+                    ..track(64)
+                }
+                .into(),
+            ],
             next: 0,
         }),
     });
@@ -340,9 +344,11 @@ fn reverse_resumes_playback_waiting_for_a_forward_page() {
 
         assert!(!request.cancel.is_cancelled());
         let effects = page(&mut core, request, 0, &[70]);
-        assert!(!effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::PreparePlayback { .. })));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::PreparePlayback { .. }))
+        );
         assert_eq!(current(&core), 90);
         assert_eq!(core.view().session.timeline().get(0).unwrap().message, 70);
     }
@@ -357,9 +363,11 @@ fn reverse_stops_at_an_exhausted_forward_edge_after_finishing() {
     assert!(core.queue_waiting());
 
     let effects = core.command(AppCommand::ReverseQueue);
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Stop))));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Player(PlayerCommand::Stop)))
+    );
     assert_eq!(
         core.playback().state(),
         crate::playback::PlaybackState::Stopped
@@ -568,12 +576,13 @@ fn shuffle_start_falls_back_on_error_empty_response_or_deadline() {
         } else {
             let deadline = core.shuffle_start_deadline().unwrap();
             let effects = core.pump(deadline, true);
-            assert!(core
-                .event(AppEvent::ShuffleSample {
+            assert!(
+                core.event(AppEvent::ShuffleSample {
                     request,
                     result: Ok(deep_shuffle_sample()),
                 })
-                .is_empty());
+                .is_empty()
+            );
             effects
         };
         assert!([100, 90, 80].contains(&current(&core)));
@@ -603,11 +612,12 @@ fn late_shuffle_reply_cannot_replace_playback_after_cancellation() {
             result: Ok(deep_shuffle_sample()),
         });
         assert!(!prepares(&effects, 20));
-        assert!(core
-            .view()
-            .session
-            .current()
-            .is_none_or(|track| track.message != 20));
+        assert!(
+            core.view()
+                .session
+                .current()
+                .is_none_or(|track| track.message != 20)
+        );
     }
 }
 
@@ -745,12 +755,13 @@ fn playlist_browse_cancels_automatic_retry_when_the_pane_closes() {
             _ => None,
         })
         .unwrap();
-    assert!(core
-        .event(AppEvent::Library(LibraryEvent::Indexed {
+    assert!(
+        core.event(AppEvent::Library(LibraryEvent::Indexed {
             request,
             result: Err(AppError::Timeout("Telegram")),
         }))
-        .is_empty());
+        .is_empty()
+    );
     assert_eq!(
         core.playlist_page_status(42, NewestFirst),
         PageStatus::Loading

@@ -1,8 +1,8 @@
+use gramwave_application::AppError;
 use gramwave_application::media::MediaTrack as Track;
 use gramwave_application::model::{Caption, CaptionEmoji, CaptionLink, EmojiStatus};
-use gramwave_application::AppError;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub(crate) const MEDIA_FILTERS: [&str; 3] = [
     "searchMessagesFilterAudio",
@@ -379,7 +379,7 @@ mod tests {
         *state = app.state.view().clone();
         app.shutdown_core().unwrap();
     }
-    use crate::model::{default_filters, Playlist, State, Track};
+    use crate::model::{Playlist, State, Track, default_filters};
     #[test]
     fn cache_eviction_keeps_second_pinned_playlist() {
         let playlist = |id| Playlist {

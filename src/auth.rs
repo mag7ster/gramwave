@@ -1,4 +1,4 @@
-use crate::{design, tr, App};
+use crate::{App, design, tr};
 use eframe::egui;
 use gramwave_application::telegram::{AuthRequest, AuthorizationState};
 
@@ -103,30 +103,30 @@ impl App {
             }
             Phase::Method => {
                 ui.heading(tr("Sign in to Telegram"));
-                if let Ok(code) = qrcode::QrCode::new(self.qr.as_bytes()) {
-                    if !self.qr.is_empty() {
-                        let size = ui.available_width().min(240.);
-                        let width = code.width();
-                        let cell = size / (width + 8) as f32;
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 8., egui::Color32::WHITE);
-                        for y in 0..width {
-                            for x in 0..width {
-                                if code[(x, y)] == qrcode::Color::Dark {
-                                    ui.painter().rect_filled(
-                                        egui::Rect::from_min_size(
-                                            rect.min
-                                                + egui::vec2(
-                                                    (x + 4) as f32 * cell,
-                                                    (y + 4) as f32 * cell,
-                                                ),
-                                            egui::vec2(cell, cell),
-                                        ),
-                                        0.,
-                                        egui::Color32::BLACK,
-                                    );
-                                }
+                if let Ok(code) = qrcode::QrCode::new(self.qr.as_bytes())
+                    && !self.qr.is_empty()
+                {
+                    let size = ui.available_width().min(240.);
+                    let width = code.width();
+                    let cell = size / (width + 8) as f32;
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 8., egui::Color32::WHITE);
+                    for y in 0..width {
+                        for x in 0..width {
+                            if code[(x, y)] == qrcode::Color::Dark {
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(
+                                        rect.min
+                                            + egui::vec2(
+                                                (x + 4) as f32 * cell,
+                                                (y + 4) as f32 * cell,
+                                            ),
+                                        egui::vec2(cell, cell),
+                                    ),
+                                    0.,
+                                    egui::Color32::BLACK,
+                                );
                             }
                         }
                     }

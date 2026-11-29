@@ -1,11 +1,11 @@
-use super::{covers::CoverKey, DesktopApp, Event, PlaylistCacheKey, Track};
+use super::{DesktopApp, Event, PlaylistCacheKey, Track, covers::CoverKey};
 use crate::adapters::telegram_mapping::MEDIA_FILTERS;
 use eframe::egui;
 use gramwave_application::{
+    AppError,
     library::LibraryCommand,
     media::MediaTrack,
     tasks::{JobClass, Operation, RequestId},
-    AppError,
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -487,16 +487,15 @@ impl DesktopApp {
         }
         self.artwork_prefetch.heads.remove(&(chat, kind));
         let now = Instant::now();
-        if self.artwork_prefetch.pages.len() >= 48 {
-            if let Some(oldest) = self
+        if self.artwork_prefetch.pages.len() >= 48
+            && let Some(oldest) = self
                 .artwork_prefetch
                 .pages
                 .iter()
                 .min_by_key(|(_, (at, _))| *at)
                 .map(|(key, _)| *key)
-            {
-                self.artwork_prefetch.pages.remove(&oldest);
-            }
+        {
+            self.artwork_prefetch.pages.remove(&oldest);
         }
         let (at, tracks) = match result {
             Ok(tracks) => (now, tracks),
@@ -522,10 +521,10 @@ impl DesktopApp {
             if id <= 0 || library.artwork_retry_at(id).is_some_and(|at| at > now) {
                 return true;
             }
-            if let Some(path) = track.image_path.as_deref() {
-                if !self.cover_needs_file(path) {
-                    return ready || self.cover_decode_failed(path);
-                }
+            if let Some(path) = track.image_path.as_deref()
+                && !self.cover_needs_file(path)
+            {
+                return ready || self.cover_decode_failed(path);
             }
             LibraryCommand::RequestArtwork {
                 id,
@@ -568,8 +567,8 @@ mod tests {
     use super::*;
     use crate::adapters::telegram::Telegram;
     use gramwave_application::{
-        model::{Playlist, State},
         AppCore,
+        model::{Playlist, State},
     };
     use serde_json::json;
     use std::{thread, time::Duration};

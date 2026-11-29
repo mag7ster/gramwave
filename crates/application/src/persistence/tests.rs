@@ -1,8 +1,8 @@
 use super::*;
 use crate::{
+    AppCore, AppError,
     commands::AppCommand,
     workflow::{AppEvent, Effect},
-    AppCore, AppError,
 };
 use std::time::Instant;
 
@@ -48,9 +48,11 @@ fn rejected_completion_is_retained_with_later_offline_changes_without_retry_recu
         Box::new(rejected),
         AppError::Storage("closed repository".into()),
     ));
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Error(_))));
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Error(_)))
+    );
     assert!(
         !effects
             .iter()

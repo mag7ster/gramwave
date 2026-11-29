@@ -3,7 +3,7 @@ use common::TempDir;
 use gramwave::adapters::storage::Store;
 use gramwave_application::model::{Playlist, State, Track};
 use gramwave_application::{
-    commands::AppCommand, persistence::ChangeSet, workflow::Effect, AppCore,
+    AppCore, commands::AppCommand, persistence::ChangeSet, workflow::Effect,
 };
 // Snapshot input only constructs migration fixtures; the production port accepts ChangeSet.
 trait FixtureSave {
@@ -144,13 +144,15 @@ fn recent_chat_edits_survive_sqlite_restart() {
         store.shutdown().unwrap();
         before
     };
-    assert!(reopen(vec![
-        AppCommand::OpenSearchPlaylist(42),
-        AppCommand::OpenSearchPlaylist(17),
-        AppCommand::OpenSearchPlaylist(42),
-        AppCommand::OpenPlaylist(17),
-    ])
-    .is_empty());
+    assert!(
+        reopen(vec![
+            AppCommand::OpenSearchPlaylist(42),
+            AppCommand::OpenSearchPlaylist(17),
+            AppCommand::OpenSearchPlaylist(42),
+            AppCommand::OpenPlaylist(17),
+        ])
+        .is_empty()
+    );
     assert_eq!(reopen(vec![AppCommand::RemoveRecentChat(42)]), [42, 17]);
     assert_eq!(reopen(vec![AppCommand::ClearRecentChats]), [17]);
     assert!(reopen(vec![]).is_empty());
@@ -267,10 +269,12 @@ fn volume_does_not_write_library_and_flush_reports_write_failure() {
     store.flush().unwrap();
     db.execute_batch("CREATE TRIGGER reject_settings BEFORE UPDATE ON documents BEGIN SELECT RAISE(FAIL, 'injected write failure'); END;").unwrap();
     store.save_volume(12., 12.).unwrap();
-    assert!(store
-        .flush()
-        .unwrap_err()
-        .contains("injected write failure"));
+    assert!(
+        store
+            .flush()
+            .unwrap_err()
+            .contains("injected write failure")
+    );
     assert!(store.shutdown().is_err());
 }
 #[test]
@@ -304,10 +308,12 @@ fn flush_timeout_is_not_reported_as_success() {
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
     store.save_volume(1., 1.).unwrap();
-    assert!(store
-        .flush_timeout(std::time::Duration::from_millis(10))
-        .unwrap_err()
-        .contains("flush"));
+    assert!(
+        store
+            .flush_timeout(std::time::Duration::from_millis(10))
+            .unwrap_err()
+            .contains("flush")
+    );
     db.execute_batch("ROLLBACK").unwrap();
     store.flush().unwrap();
 }
@@ -400,7 +406,7 @@ fn corrupt_and_newer_databases_never_become_empty_libraries() {
 }
 #[test]
 fn session_deltas_do_not_touch_library_or_offline_jobs() {
-    use gramwave_application::{commands::AppCommand, workflow::Effect, AppCore};
+    use gramwave_application::{AppCore, commands::AppCommand, workflow::Effect};
     let dir = TempDir::new();
     let path = dir.path().join("db");
     let (store, state) = Store::open(&path).unwrap();
@@ -955,10 +961,12 @@ fn split_legacy_track_and_session_paths_survive_pure_metadata_migration() {
         assert_eq!(playlist.tracks.len(), 2);
         assert_ne!(playlist.tracks[0].library_id, playlist.tracks[1].library_id);
         for field in ["file", "cached", "pinned", "image_file", "image_path"] {
-            assert!(serde_json::to_value(&playlist.tracks[0])
-                .unwrap()
-                .get(field)
-                .is_none());
+            assert!(
+                serde_json::to_value(&playlist.tracks[0])
+                    .unwrap()
+                    .get(field)
+                    .is_none()
+            );
         }
         let data = store.offline();
         for (message, path) in [

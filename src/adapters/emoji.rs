@@ -1,7 +1,7 @@
 use super::{telegram::Telegram, telegram_mapping::telegram_int64};
 use eframe::egui::{Color32, ColorImage};
-use futures_util::{stream, StreamExt};
-use serde_json::{json, Value};
+use futures_util::{StreamExt, stream};
+use serde_json::{Value, json};
 use std::{io::Read, time::Duration};
 use tokio::io::AsyncReadExt;
 use tokio_util::sync::CancellationToken;
@@ -243,10 +243,12 @@ mod tests {
         assert_eq!(animation.frames.len(), FPS as usize);
         assert_ne!(animation.frames[0], animation.frames[FPS as usize / 2]);
         assert_eq!(animation.frames[0].pixels[0], Color32::TRANSPARENT);
-        assert!(animation.frames[0]
-            .pixels
-            .iter()
-            .any(|pixel| pixel.a() == 255));
+        assert!(
+            animation.frames[0]
+                .pixels
+                .iter()
+                .any(|pixel| pixel.a() == 255)
+        );
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(tgs_frames(DEMO_TGS, &cancel).is_none());

@@ -1,4 +1,4 @@
-use crate::{workflow::Effect, AppCore, AppError};
+use crate::{AppCore, AppError, workflow::Effect};
 use gramwave_domain::PlaylistOrder;
 use std::time::{Duration, Instant};
 

@@ -1,18 +1,19 @@
 use super::audio_decode::{Decode, Pcm};
 use fastframe_shell::Waker;
 use gramwave_application::{
+    AppError,
     ports::{PlaybackEvent, PlayerBackend, PlayerCommand, PlayerSnapshot, QueuedPlayback},
     tasks::RequestId,
-    AppError,
 };
 use rodio::DeviceSinkBuilder;
-use rodio::{mixer::Mixer, Source};
+use rodio::{Source, mixer::Mixer};
 use std::{
     fs::File,
     num::{NonZeroU16, NonZeroU32},
     sync::{
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
-        mpsc, Arc, Mutex,
+        mpsc,
     },
     thread,
     time::Duration,
@@ -75,8 +76,8 @@ impl Player {
         wake: Waker,
         runtime: Handle,
         output: impl FnOnce(mpsc::Sender<Message>) -> Result<(Mixer, OutputFormat, T), String>
-            + Send
-            + 'static,
+        + Send
+        + 'static,
     ) -> Result<Self, String> {
         let (messages, input) = mpsc::channel();
         let (notify, events) = mpsc::channel();
@@ -752,15 +753,14 @@ impl Owner {
                     .is_none_or(|ready| ready.source.is_none())
             })
         });
-        if let Some((request, id)) = promote {
-            if self.controls.promote.load(Relaxed) != id
-                && self
-                    .next
-                    .as_ref()
-                    .is_some_and(|(_, track)| track.prepared.is_none())
-            {
-                events.push(PlaybackEvent::NextBuffering(request));
-            }
+        if let Some((request, id)) = promote
+            && self.controls.promote.load(Relaxed) != id
+            && self
+                .next
+                .as_ref()
+                .is_some_and(|(_, track)| track.prepared.is_none())
+        {
+            events.push(PlaybackEvent::NextBuffering(request));
         }
         self.controls.promote.store(
             promote.map_or(0, |(_, id)| id),

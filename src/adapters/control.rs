@@ -1,8 +1,8 @@
 //! CLI client and bridge to the existing private single-instance channel.
-use crate::application::control::{Pending, Reply, Request, RowRange, REPLY_LIMIT};
+use crate::application::control::{Pending, REPLY_LIMIT, Reply, Request, RowRange};
 use crate::identity::{APP_ID, APP_NAME, IS_RELEASE};
-use crate::{domain::model::QueueEntryId, launch::ProcessIdentity, tr, RepeatMode};
-use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand, ValueEnum};
+use crate::{RepeatMode, domain::model::QueueEntryId, launch::ProcessIdentity, tr};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use fastframe_instance::Slot;
 use std::{
     num::{NonZeroU64, NonZeroUsize},
@@ -22,11 +22,7 @@ pub(crate) fn slot(demo: bool) -> Slot {
     } else {
         "org.gramwave.Dev"
     });
-    if demo {
-        slot.scoped("demo")
-    } else {
-        slot
-    }
+    if demo { slot.scoped("demo") } else { slot }
 }
 
 #[derive(Parser)]
@@ -173,13 +169,13 @@ fn search_query(value: &str) -> Result<String, String> {
 
 fn row_range(value: &str) -> Result<RowRange, String> {
     let (first, last) = value.split_once('-').unwrap_or((value, value));
-    if let (Ok(first), Ok(last)) = (first.parse::<NonZeroUsize>(), last.parse::<NonZeroUsize>()) {
-        if first <= last {
-            return Ok(RowRange {
-                first: first.get(),
-                last: last.get(),
-            });
-        }
+    if let (Ok(first), Ok(last)) = (first.parse::<NonZeroUsize>(), last.parse::<NonZeroUsize>())
+        && first <= last
+    {
+        return Ok(RowRange {
+            first: first.get(),
+            last: last.get(),
+        });
     }
     Err(tr(
         "Use a positive row number or an ascending range such as 5-8",

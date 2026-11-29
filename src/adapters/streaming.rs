@@ -1,16 +1,16 @@
 use crate::telegram::{DownloadLease, DownloadState, Telegram};
 use axum::{
+    Router,
     body::{Body, Bytes},
     extract::{Path, State},
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{HeaderMap, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
-    Router,
 };
 use serde_json::json;
 use std::{
     io,
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
     time::Duration,
 };
 use tokio::{
@@ -149,7 +149,7 @@ async fn response(
                 .header(header::CONNECTION, "close")
                 .header(header::CONTENT_LENGTH, "0")
                 .body(Body::empty())
-                .unwrap())
+                .unwrap());
         }
     };
     let mut builder = Response::builder()

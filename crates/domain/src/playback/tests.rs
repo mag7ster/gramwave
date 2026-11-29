@@ -68,9 +68,11 @@ mod regression {
         let reversed = [original[3], original[2], current, original[0], original[4]];
         let mut session: Session =
             serde_json::from_slice(&serde_json::to_vec(&session).unwrap()).unwrap();
-        assert!((0..5)
-            .map(|i| session.timeline().get(i).unwrap().entry_id)
-            .eq(reversed));
+        assert!(
+            (0..5)
+                .map(|i| session.timeline().get(i).unwrap().entry_id)
+                .eq(reversed)
+        );
         assert_eq!(session.timeline().current_index(), Some(2));
         assert_eq!(session.current().unwrap().entry_id, current);
         assert_eq!(session.position_ms(), 42_000);
@@ -79,9 +81,11 @@ mod regression {
         assert!(moved.edit_timeline_range(0, &reversed[..4], QueueRangeEdit::MoveDown));
         assert_eq!(moved.timeline().current_index(), Some(3));
         assert!(moved.edit_timeline_range(1, &reversed[..4], QueueRangeEdit::MoveUp));
-        assert!((0..5)
-            .map(|i| moved.timeline().get(i).unwrap().entry_id)
-            .eq(reversed));
+        assert!(
+            (0..5)
+                .map(|i| moved.timeline().get(i).unwrap().entry_id)
+                .eq(reversed)
+        );
         assert_eq!(session.previous().unwrap().entry_id, original[2]);
         assert_eq!(
             session
@@ -116,10 +120,12 @@ mod regression {
         assert_eq!(session.remaining()[4].message, 0);
         assert_ne!(session.remaining()[4].entry_id, current);
         session.remove(4);
-        assert!(session
-            .snapshot()
-            .iter()
-            .any(|entry| entry.entry_id == current));
+        assert!(
+            session
+                .snapshot()
+                .iter()
+                .any(|entry| entry.entry_id == current)
+        );
     }
 
     #[test]
@@ -301,7 +307,7 @@ mod regression {
 
 #[test]
 fn seeded_command_sequences_preserve_occurrence_ids_and_restart_state() {
-    use rand::{Rng, SeedableRng};
+    use rand::{Rng, SeedableRng, distributions::Standard};
     let tracks: Vec<_> = (0..20)
         .map(|message| crate::Track {
             chat: 42,
@@ -319,7 +325,7 @@ fn seeded_command_sequences_preserve_occurrence_ids_and_restart_state() {
             0 => {
                 session.insert(
                     tracks[commands.gen_range(0..tracks.len())].clone(),
-                    commands.gen(),
+                    commands.sample(Standard),
                 );
             }
             1 => {

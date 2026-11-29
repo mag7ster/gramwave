@@ -1,8 +1,8 @@
 use super::*;
 
+use crate::Track;
 use crate::application::ports::{PlaybackEvent, PlayerBackend, PlayerCommand, PlayerSnapshot};
 use crate::screens::transport::seek_repaint_interval;
-use crate::Track;
 use gramwave_application::AppError;
 use std::time::Duration;
 
@@ -281,10 +281,11 @@ fn compact_transport_volume_supports_drag_keyboard_and_mute() {
         h.ctx
             .data_mut(|data| data.remove::<(egui::Rect, egui::Id)>(volume_id));
         h.frame(vec![]);
-        assert!(h
-            .ctx
-            .data(|data| data.get_temp::<(egui::Rect, egui::Id)>(volume_id))
-            .is_none());
+        assert!(
+            h.ctx
+                .data(|data| data.get_temp::<(egui::Rect, egui::Id)>(volume_id))
+                .is_none()
+        );
     }
 }
 
