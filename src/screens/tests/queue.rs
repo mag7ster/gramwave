@@ -227,12 +227,21 @@ fn queue_drag_from_row_body_commits_only_on_drop() {
     let current = h.app.state.view().session.current().unwrap().entry_id;
     let grab = first.center();
     let target = egui::pos2(grab.x, third.center().y);
-    h.pointer(grab, true);
-    h.frame(vec![egui::Event::PointerMoved(target)]);
+    let hovered = h.frame(vec![egui::Event::PointerMoved(grab)]);
+    assert_eq!(
+        hovered.platform_output.cursor_icon,
+        egui::CursorIcon::Default
+    );
+    assert_eq!(h.pointer(grab, true), egui::CursorIcon::Grabbing);
+    let dragging = h.frame(vec![egui::Event::PointerMoved(target)]);
+    assert_eq!(
+        dragging.platform_output.cursor_icon,
+        egui::CursorIcon::Grabbing
+    );
     h.frame(vec![]);
     assert_eq!(queue_order(&h), order);
 
-    h.pointer(target, false);
+    assert_eq!(h.pointer(target, false), egui::CursorIcon::Default);
     assert_eq!(queue_order(&h), [order[1], order[2], order[0], order[3]]);
     assert_eq!(
         h.app.state.view().session.current().unwrap().entry_id,
@@ -304,7 +313,7 @@ fn queue_menu_and_long_press_leave_playback_unchanged() {
     let (row, menu, _) = h.app.test_queue_rows[&order[0]];
     assert!((row.right() - menu.right() - TRACK_ROW_PADDING).abs() < 1.);
     let target = h.app.test_queue_rows[&order[2]].0.center();
-    h.pointer(menu.center(), true);
+    assert_ne!(h.pointer(menu.center(), true), egui::CursorIcon::Grabbing);
     h.frame(vec![egui::Event::PointerMoved(target)]);
     assert!(h.app.test_queue_rows.contains_key(&order[0]));
     h.pointer(target, false);
@@ -314,17 +323,21 @@ fn queue_menu_and_long_press_leave_playback_unchanged() {
     h.key(egui::Key::Escape);
     assert!(!egui::Popup::is_any_open(&h.ctx));
     for pressed in [true, false] {
-        h.frame(vec![egui::Event::PointerButton {
+        let output = h.frame(vec![egui::Event::PointerButton {
             pos: row.center(),
             button: egui::PointerButton::Secondary,
             pressed,
             modifiers: egui::Modifiers::NONE,
         }]);
+        assert_ne!(
+            output.platform_output.cursor_icon,
+            egui::CursorIcon::Grabbing
+        );
     }
     assert!(egui::Popup::is_any_open(&h.ctx));
     h.key(egui::Key::Escape);
     let cover = queue_cover_rect(row).center();
-    h.pointer(cover, true);
+    assert_ne!(h.pointer(cover, true), egui::CursorIcon::Grabbing);
     h.time += 0.5;
     h.frame(vec![]);
     assert!(h.app.selection.queue_range().is_none());
@@ -353,6 +366,10 @@ fn queue_drag_scrolls_at_the_edge_and_escape_keeps_the_order() {
     }
     assert!(*h.app.test_queue_rows.keys().last().unwrap() > last_visible);
     h.key(egui::Key::Escape);
+    assert_eq!(
+        h.frame(vec![]).platform_output.cursor_icon,
+        egui::CursorIcon::Default
+    );
     h.pointer(edge, false);
     assert_eq!(queue_order(&h), order);
     h.app.shutdown_core().unwrap();

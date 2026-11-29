@@ -1,13 +1,125 @@
 use super::{
     TRACK_SCROLL_GUTTER, WorkspacePane, art, change_progress, chat_title_galley,
     keyboard::{self, ListNavigation, empty_label, focus_outline},
-    list_scroll_area, search_field, show_chat_title,
+    lifted_row, list_scroll_area, search_field, selection, show_chat_title,
 };
 use crate::application::commands::AppCommand;
 use crate::{App, design, tr};
 use design::Icon;
 use eframe::egui;
 use std::collections::HashMap;
+
+const ART_SIZE: f32 = 40.;
+const ROW_MARGIN: f32 = 8.;
+const ROW_HEIGHT: f32 = ART_SIZE + ROW_MARGIN * 2.;
+const ROW_GAP: f32 = 3.;
+
+#[derive(Clone)]
+struct PinDrag {
+    id: egui::Id,
+    from: usize,
+    slot: usize,
+    grab: egui::Vec2,
+    order: Vec<i64>,
+    frame: u64,
+}
+
+#[derive(Clone, Copy)]
+struct LiftedPin {
+    from: usize,
+    slot: usize,
+    rect: egui::Rect,
+}
+
+fn chat_row_id(ui: &egui::Ui, chat: i64) -> egui::Id {
+    ui.id().with(("chat", chat))
+}
+
+fn pin_drag(
+    ui: &egui::Ui,
+    list: egui::Rect,
+    stride: f32,
+    order: &[i64],
+) -> (Option<LiftedPin>, Option<AppCommand>) {
+    let ctx = ui.ctx();
+    let key = ui.id().with("pin-drag");
+    let frame = ctx.cumulative_frame_nr();
+    let (down, released, cancelled, origin, pointer) = ui.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+            !i.focused || i.key_pressed(egui::Key::Escape),
+            i.pointer.press_origin(),
+            i.pointer.interact_pos(),
+        )
+    });
+    let drag = ctx.data_mut(|data| data.remove_temp::<Option<PinDrag>>(key).flatten());
+    let Some(mut drag) = drag.or_else(|| {
+        if cancelled || !down || order.len() < 2 {
+            return None;
+        }
+        let origin = origin?;
+        if pointer.is_none_or(|pos| pos.distance(origin) < 4.) {
+            return None;
+        }
+        let id = ctx.dragged_id()?;
+        let from = order.iter().position(|&chat| chat_row_id(ui, chat) == id)?;
+        Some(PinDrag {
+            id,
+            from,
+            slot: from,
+            grab: origin - ctx.read_response(id)?.rect.min,
+            order: order.to_vec(),
+            frame,
+        })
+    }) else {
+        return (None, None);
+    };
+    let dragging = down && ctx.is_being_dragged(drag.id);
+    let dropping = released && ctx.drag_stopped_id() == Some(drag.id);
+    let valid = drag.order == order && drag.frame.saturating_add(1) >= frame;
+    let viewport = selection::drag_viewport(ui, list);
+    let inside = pointer.is_some_and(|pos| viewport.contains(pos));
+    let rect = egui::Rect::from_min_size(
+        pointer.unwrap_or(list.min + drag.grab) - drag.grab,
+        egui::vec2(list.width(), ROW_HEIGHT),
+    );
+    let y = (rect.top() - list.top()) / stride;
+    if valid && inside {
+        drag.slot = (y.round() as usize).min(order.len() - 1);
+    }
+    let lifted = LiftedPin {
+        from: drag.from,
+        slot: drag.slot,
+        rect,
+    };
+    if valid && !cancelled && dragging && pointer.is_some() {
+        drag.frame = frame;
+        ctx.data_mut(|data| data.insert_temp(key, Some(drag)));
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        if let Some(pos) = pointer.filter(|_| inside) {
+            selection::scroll_drag_edge(ui, list, viewport, pos.y);
+        }
+        return (Some(lifted), None);
+    }
+    if ctx.is_being_dragged(drag.id) {
+        ctx.stop_dragging();
+    }
+    if valid && pointer.is_some() {
+        ctx.animate_value_with_time(drag.id.with("pin-y"), y, 0.);
+        ctx.animate_value_with_time(drag.id.with("pin-x"), rect.left() - list.left(), 0.);
+    }
+    if valid && !cancelled && dropping && inside && drag.from != drag.slot {
+        return (
+            Some(lifted),
+            Some(AppCommand::MoveChatPin {
+                chat: order[drag.from],
+                target: order[drag.slot],
+            }),
+        );
+    }
+    (None, None)
+}
 
 impl App {
     pub(super) fn library_screen(&mut self, ui: &mut egui::Ui, docked: bool) {
@@ -51,10 +163,6 @@ impl App {
         progress: f32,
         trigger: Option<&egui::Response>,
     ) {
-        const ART_SIZE: f32 = 40.;
-        const ROW_MARGIN: f32 = 8.;
-        const ROW_HEIGHT: f32 = ART_SIZE + ROW_MARGIN * 2.;
-        const ROW_GAP: f32 = 3.;
         const STAGGER: f32 = 0.45;
         let query = self.chat_query.trim();
         let search = self.state.library().search();
@@ -99,8 +207,14 @@ impl App {
         }
         let recent_len = recent.len();
         recent.extend(indices);
+        let pin_order: Vec<_> = recent
+            .iter()
+            .filter(|_| !self.chat_search_active)
+            .map(|&i| self.state.view().playlists[i].id)
+            .collect();
         let mut open = None;
         let mut toggle = None;
+        let mut move_pin = None;
         let mut recent_action = None;
         let mut hovered = None;
         let area = list_scroll_area(ui).id_salt("chat-list");
@@ -141,6 +255,27 @@ impl App {
             let first_visible =
                 ((clip.top() - ui.next_widget_position().y) / stride).floor() as usize;
             let visible_slots = (clip.height() / stride).ceil().max(1.) as usize;
+            let list = egui::Rect::from_min_size(
+                ui.next_widget_position(),
+                egui::vec2(ui.available_width(), pin_order.len() as f32 * stride),
+            );
+            let (lifted, moved) = pin_drag(
+                ui,
+                list,
+                stride,
+                if progress == 1. { &pin_order } else { &[] },
+            );
+            move_pin = moved;
+            if let Some(lifted) = lifted {
+                ui.painter().rect_filled(
+                    egui::Rect::from_min_size(
+                        list.min + egui::vec2(0., lifted.slot as f32 * stride),
+                        egui::vec2(list.width(), ROW_HEIGHT),
+                    ),
+                    8.,
+                    design::colors(ui).raised,
+                );
+            }
             if self.chat_search_active {
                 let start = first_visible.min(recent.len());
                 let end = (start + visible_slots + 1).min(recent.len());
@@ -163,24 +298,28 @@ impl App {
                 let origin = ui.next_widget_position()
                     + egui::vec2(ui.available_width() / 2., ROW_HEIGHT / 2.);
                 let scale = egui::lerp(0.65..=1., arrived);
-                let transform = egui::emath::TSTransform::new(
+                let mut transform = egui::emath::TSTransform::new(
                     origin.to_vec2() * (1. - scale) + egui::vec2(0., -26. * (1. - arrived)),
                     scale,
                 );
                 let p = &self.state.view().playlists[i];
                 let id = p.id;
                 let pinned = self.state.view().chat_pins.contains(&id);
-                let row_id = ui.id().with(("chat", id));
+                let row_id = chat_row_id(ui, id);
+                let floating = lifted.filter(|lifted| lifted.from == row);
                 let hovered_row = ui
                     .ctx()
                     .read_response(row_id)
-                    .is_some_and(|row| row.hovered());
+                    .is_some_and(|row| row.hovered())
+                    && lifted.is_none();
                 let hover =
                     ui.ctx()
                         .animate_bool_with_time(row_id.with("hover"), hovered_row, 0.14);
                 let colors = design::colors(ui);
                 let frame = egui::Frame::new()
-                    .fill(if self.opened_chat == Some(id) {
+                    .fill(if floating.is_some() {
+                        egui::Color32::TRANSPARENT
+                    } else if self.opened_chat == Some(id) {
                         colors.selected
                     } else {
                         colors.raised.gamma_multiply(hover)
@@ -210,7 +349,34 @@ impl App {
                         .response
                         .rect
                 };
-                let rect = if phase < 1. {
+                if let Some(floating) = floating {
+                    draw(&mut lifted_row(
+                        ui,
+                        ui.id().with("lifted-pin"),
+                        floating.rect,
+                    ));
+                    self.image_wanted
+                        .push(self.state.library().playlist_artwork(id).file);
+                    ui.allocate_space(egui::vec2(list.width(), ROW_HEIGHT));
+                    ui.add_space(ROW_GAP);
+                    continue;
+                }
+                if !self.chat_search_active {
+                    let mut slot = row;
+                    if let Some(lifted) = lifted {
+                        slot -= usize::from(row > lifted.from);
+                        slot += usize::from(slot >= lifted.slot);
+                    }
+                    let time = ui.style().animation_time;
+                    let y =
+                        ui.ctx()
+                            .animate_value_with_time(row_id.with("pin-y"), slot as f32, time);
+                    let x = ui
+                        .ctx()
+                        .animate_value_with_time(row_id.with("pin-x"), 0., time);
+                    transform.translation += egui::vec2(x, (y - row as f32) * stride);
+                }
+                let rect = if transform != egui::emath::TSTransform::IDENTITY {
                     ui.with_visual_transform(transform, |ui| {
                         ui.set_clip_rect(transform.inverse() * clip);
                         ui.multiply_opacity((2. * phase).min(1.));
@@ -220,8 +386,11 @@ impl App {
                 } else {
                     ui.scope(draw).inner
                 };
+                let visible_rect = transform * rect;
                 #[cfg(test)]
-                ui.data_mut(|data| data.insert_temp(egui::Id::new(("test-chat-row", id)), rect));
+                ui.data_mut(|data| {
+                    data.insert_temp(egui::Id::new(("test-chat-row", id)), visible_rect)
+                });
                 ui.add_space(ROW_GAP);
                 if phase == 0. {
                     if self.keyboard.targets(nav.pane, egui::Id::new(id)) {
@@ -229,11 +398,25 @@ impl App {
                     }
                     continue;
                 }
+                let can_drag = !self.chat_search_active && pin_order.len() > 1 && progress == 1.;
                 let response = ui.interact(
-                    transform * rect,
+                    visible_rect,
                     row_id,
-                    keyboard::row_sense(ui, transform * rect),
+                    if can_drag {
+                        egui::Sense::click_and_drag()
+                    } else {
+                        keyboard::row_sense(ui, visible_rect)
+                    },
                 );
+                if can_drag
+                    && lifted.is_none()
+                    && response.is_pointer_button_down_on()
+                    && ui.input(|i| {
+                        i.focused && i.pointer.primary_down() && !i.key_pressed(egui::Key::Escape)
+                    })
+                {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
                 if !ui.is_rect_visible(response.rect)
                     && self.keyboard.targets(nav.pane, egui::Id::new(id))
                 {
@@ -255,7 +438,39 @@ impl App {
                 if self.chat_search_active && response.hovered() {
                     hovered = Some((id, response.rect.height()));
                 }
-                if response.clicked() {
+                if can_drag
+                    && lifted.is_none()
+                    && response.has_focus()
+                    && !egui::Popup::is_any_open(ui.ctx())
+                {
+                    let target =
+                        if keyboard::take_key(ui.ctx(), egui::Modifiers::ALT, egui::Key::ArrowUp) {
+                            row.checked_sub(1)
+                        } else if keyboard::take_key(
+                            ui.ctx(),
+                            egui::Modifiers::ALT,
+                            egui::Key::ArrowDown,
+                        ) {
+                            Some(row + 1)
+                        } else {
+                            None
+                        };
+                    if let Some((slot, &target)) =
+                        target.and_then(|slot| pin_order.get(slot).map(|id| (slot, id)))
+                    {
+                        move_pin = Some(AppCommand::MoveChatPin { chat: id, target });
+                        self.keyboard.reveal(
+                            ui,
+                            rect.translate(egui::vec2(0., (slot as f32 - row as f32) * stride)),
+                            nav,
+                            slot,
+                        );
+                    }
+                }
+                if lifted.is_some() {
+                    continue;
+                }
+                if response.clicked() && move_pin.is_none() {
                     open = Some(id);
                 }
                 response.context_menu(|ui| {
@@ -303,6 +518,9 @@ impl App {
         );
         if let Some(id) = toggle {
             self.toggle_chat_pin(id);
+        }
+        if let Some(command) = move_pin {
+            self.execute(command);
         }
         if let Some(command) = recent_action {
             self.execute(command);

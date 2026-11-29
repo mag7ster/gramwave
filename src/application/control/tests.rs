@@ -165,9 +165,16 @@ fn search_opens_matching_chat_and_pin_commands_persist_desired_state() {
     }
     let pinned = apply(&mut app, Request::Pinned { offset: 2 });
     assert_eq!(pinned["items"][0]["chat_id"], 2);
+    app.execute(AppCommand::MoveChatPin { chat: 2, target: 0 });
+    app.execute(AppCommand::MoveChatPin {
+        chat: 0,
+        target: 999,
+    });
+    let pinned = apply(&mut app, Request::Pinned { offset: 0 });
+    assert_eq!(pinned["items"][0]["chat_id"], 2);
     app.shutdown_core().unwrap();
     let (_, restored) = Store::open(&db_path).unwrap();
-    assert_eq!(restored.chat_pins, [0, 4, 2]);
+    assert_eq!(restored.chat_pins, [2, 0, 4]);
     assert_eq!(restored.last_opened_chat, Some(2));
 }
 

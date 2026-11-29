@@ -590,6 +590,9 @@ impl AppCore {
             AppCommand::ToggleChatPin(id) => {
                 self.handle(CoreCommand::ToggleChatPin(id));
             }
+            AppCommand::MoveChatPin { chat, target } => {
+                self.handle(CoreCommand::MoveChatPin(chat, target));
+            }
             AppCommand::Volume(_)
             | AppCommand::Seek(_)
             | AppCommand::OpenPlaylist(_)

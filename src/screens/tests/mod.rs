@@ -77,7 +77,7 @@ impl Harness {
             .y;
         (viewport, offset)
     }
-    fn pointer(&mut self, p: egui::Pos2, pressed: bool) {
+    fn pointer(&mut self, p: egui::Pos2, pressed: bool) -> egui::CursorIcon {
         self.frame(vec![
             egui::Event::PointerMoved(p),
             egui::Event::PointerButton {
@@ -86,7 +86,9 @@ impl Harness {
                 pressed,
                 modifiers: egui::Modifiers::NONE,
             },
-        ]);
+        ])
+        .platform_output
+        .cursor_icon
     }
     fn click(&mut self, p: egui::Pos2) {
         self.pointer(p, true);

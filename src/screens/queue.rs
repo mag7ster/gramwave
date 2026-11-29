@@ -580,22 +580,6 @@ impl App {
                         )
                     });
                     let selected_row = self.selection.contains(scope, id);
-                    if lifted.is_none() && row.hovered() {
-                        ui.ctx().set_cursor_icon(
-                            if ui.input(|input| {
-                                !input.modifiers.ctrl
-                                    && !input.modifiers.shift
-                                    && input
-                                        .pointer
-                                        .hover_pos()
-                                        .is_some_and(|pos| !queue_cover_rect(rect).contains(pos))
-                            }) {
-                                egui::CursorIcon::Grab
-                            } else {
-                                egui::CursorIcon::PointingHand
-                            },
-                        );
-                    }
                     let fill = palette
                         .track_fill(current, selected_row)
                         .unwrap_or_else(|| {
@@ -629,6 +613,22 @@ impl App {
                             self.keyboard.source_key(nav.pane),
                             Some(queue_cover_rect(rect)),
                         );
+                    }
+                    if lifted.is_none() {
+                        if !reversed
+                            && self.selection.holding_reorder(scope, id)
+                            && !self.selection.block_click()
+                        {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                        } else if row.hovered()
+                            && ui.input(|i| {
+                                i.pointer
+                                    .hover_pos()
+                                    .is_some_and(|pos| queue_cover_rect(rect).contains(pos))
+                            })
+                        {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                     }
                     if selected_row {
                         selection::paint(ui, rect);
@@ -744,28 +744,7 @@ impl App {
                 if let Some(lifted) = lifted {
                     let track = self.media_track(queue.get(lifted.from).unwrap().into());
                     self.image_wanted.push(track.image_file);
-                    let id = key.with("lifted");
-                    let mut overlay = ui.new_child(
-                        egui::UiBuilder::new()
-                            .id(id)
-                            .layer_id(egui::LayerId::new(egui::Order::Tooltip, id))
-                            .max_rect(lifted.rect),
-                    );
-                    overlay.visuals_mut().disabled_alpha = 1.;
-                    overlay.disable();
-                    overlay.set_clip_rect(ui.ctx().content_rect());
-                    overlay.painter().add(
-                        egui::epaint::Shadow {
-                            offset: [0, 5],
-                            blur: 16,
-                            spread: 0,
-                            color: egui::Color32::from_black_alpha(65),
-                        }
-                        .as_shape(lifted.rect, 8),
-                    );
-                    overlay
-                        .painter()
-                        .rect_filled(lifted.rect, 8., palette.raised);
+                    let mut overlay = super::lifted_row(ui, key.with("lifted"), lifted.rect);
                     let current = queue.current_index() == Some(lifted.from);
                     queue_row_contents(
                         &mut overlay,

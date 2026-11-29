@@ -43,6 +43,7 @@ pub(crate) enum CoreCommand {
     Shuffle(bool),
     Repeat(RepeatMode),
     ToggleChatPin(i64),
+    MoveChatPin(i64, i64),
     Start(Vec<Track>, usize),
     Insert(Track, bool),
     InsertTracks(Vec<Track>, bool),
@@ -177,6 +178,9 @@ impl AppCore {
                 return None;
             }
             CoreCommand::ToggleChatPin(id) => return self.reduce_library(Library::TogglePin(id)),
+            CoreCommand::MoveChatPin(chat, target) => {
+                return self.reduce_library(Library::MovePin(chat, target));
+            }
             CoreCommand::MergeChat(p) => return self.reduce_library(Library::MergeChat(p)),
             CoreCommand::Patch(p, protected) => {
                 return self.reduce_library(Library::Patch(p, protected));

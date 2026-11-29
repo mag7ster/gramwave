@@ -201,6 +201,12 @@ impl Selection {
             .is_some_and(|press| press.scope == scope)
     }
 
+    pub(super) fn holding_reorder(&self, scope: Scope, row: Id) -> bool {
+        self.press
+            .as_ref()
+            .is_some_and(|press| press.scope == scope && press.key == row && press.reorder)
+    }
+
     pub(super) fn stop_pointer(&mut self, scope: Scope) {
         if self.tracking(scope) {
             self.press = None;

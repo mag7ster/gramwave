@@ -62,6 +62,10 @@ pub enum AppCommand {
     Next,
     Advance(bool),
     ToggleChatPin(i64),
+    MoveChatPin {
+        chat: i64,
+        target: i64,
+    },
     Previous,
     Pause(bool),
     Volume(f32),

@@ -689,6 +689,31 @@ fn list_scroll_area(ui: &mut egui::Ui) -> egui::ScrollArea {
         .animated(false)
 }
 
+fn lifted_row(ui: &mut egui::Ui, id: egui::Id, rect: egui::Rect) -> egui::Ui {
+    let mut overlay = ui.new_child(
+        egui::UiBuilder::new()
+            .id(id)
+            .layer_id(egui::LayerId::new(egui::Order::Tooltip, id))
+            .max_rect(rect),
+    );
+    overlay.visuals_mut().disabled_alpha = 1.;
+    overlay.disable();
+    overlay.set_clip_rect(ui.ctx().content_rect());
+    overlay.painter().add(
+        egui::epaint::Shadow {
+            offset: [0, 5],
+            blur: 16,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(65),
+        }
+        .as_shape(rect, 8),
+    );
+    overlay
+        .painter()
+        .rect_filled(rect, 8., design::colors(ui).raised);
+    overlay
+}
+
 fn paint_current_track_marker(
     ui: &egui::Ui,
     scroll: &egui::scroll_area::ScrollAreaOutput<impl Sized>,

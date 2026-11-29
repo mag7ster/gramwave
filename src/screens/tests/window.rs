@@ -636,6 +636,129 @@ fn search_warms_chat_avatars_before_scrolling_to_them() {
 }
 
 #[test]
+fn sidebar_pins_drag_from_artwork_and_empty_space_without_opening_a_chat() {
+    for (width, from, to, offset, expected) in [
+        (1240., 0_i64, 4_i64, 28., [2, 4, 0]),
+        (850., 4, 0, -14., [4, 0, 2]),
+    ] {
+        let mut h = Harness::new();
+        h.size.x = width;
+        h.app.pane = WorkspacePane::Library;
+        h.settle();
+        let row = |h: &Harness, id| -> egui::Rect {
+            h.ctx
+                .data(|data| data.get_temp(egui::Id::new(("test-chat-row", id))).unwrap())
+        };
+        let first = row(&h, from);
+        let x = if offset > 0. {
+            first.left()
+        } else {
+            first.right()
+        } + offset;
+        let grab = egui::pos2(x, first.center().y);
+        let target = egui::pos2(x, row(&h, to).center().y);
+        let middle = row(&h, 2).center().y;
+        let hovered = h.frame(vec![egui::Event::PointerMoved(grab)]);
+        assert_eq!(
+            hovered.platform_output.cursor_icon,
+            egui::CursorIcon::Default
+        );
+        assert_eq!(h.pointer(grab, true), egui::CursorIcon::Grabbing);
+        let dragging = h.frame(vec![egui::Event::PointerMoved(target)]);
+        assert_eq!(
+            dragging.platform_output.cursor_icon,
+            egui::CursorIcon::Grabbing
+        );
+        h.frame(vec![]);
+        let shift = (row(&h, 2).center().y - middle).abs();
+        assert!(shift > 0. && shift < 30.);
+        h.settle();
+        assert_eq!(h.app.state.view().chat_pins, [0, 2, 4]);
+        assert!((row(&h, 2).center().y - middle).abs() > 30.);
+        assert_eq!(h.pointer(target, false), egui::CursorIcon::Default);
+        assert_eq!(h.app.state.view().chat_pins, expected);
+        assert_eq!(h.app.opened_chat, Some(0));
+        h.settle();
+        h.click(row(&h, 2).center());
+        assert_eq!(h.app.opened_chat, Some(2));
+    }
+}
+
+#[test]
+fn sidebar_pin_drag_scrolls_at_the_edge_and_cancels() {
+    let mut h = Harness::new();
+    h.size.y = 375.;
+    h.app.pane = WorkspacePane::Library;
+    let mut state = h.app.state.view().clone();
+    for id in 5..20 {
+        state.playlists.push(crate::Playlist {
+            id,
+            title: format!("Chat {id}"),
+            ..Default::default()
+        });
+        state.chat_pins.push(id);
+    }
+    let pins = state.chat_pins.clone();
+    h.app.state = gramwave_application::AppCore::new(state);
+    h.settle();
+    let (scroll, viewport): (egui::Id, egui::Rect) = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new("test-chat-scroll")).unwrap());
+    let row: egui::Rect = h.ctx.data(|data| {
+        data.get_temp(egui::Id::new(("test-chat-row", 0_i64)))
+            .unwrap()
+    });
+    let grab = row.center();
+    let edge = egui::pos2(grab.x, viewport.bottom() - 8.);
+    h.pointer(grab, true);
+    h.frame(vec![egui::Event::PointerMoved(edge)]);
+    h.settle();
+    assert!(
+        egui::scroll_area::State::load(&h.ctx, scroll)
+            .unwrap()
+            .offset
+            .y
+            > 0.
+    );
+    h.key(egui::Key::Escape);
+    assert_eq!(
+        h.frame(vec![]).platform_output.cursor_icon,
+        egui::CursorIcon::Default
+    );
+    h.pointer(edge, false);
+    assert_eq!(h.app.state.view().chat_pins, pins);
+    assert_eq!(h.app.opened_chat, Some(0));
+}
+
+#[test]
+fn sidebar_pin_drag_rejects_outside_drop_and_keyboard_moves_focused_pin() {
+    let mut h = Harness::new();
+    h.app.pane = WorkspacePane::Library;
+    h.settle();
+    let row: egui::Rect = h.ctx.data(|data| {
+        data.get_temp(egui::Id::new(("test-chat-row", 2_i64)))
+            .unwrap()
+    });
+    let grab = row.center();
+    h.pointer(grab, true);
+    h.frame(vec![egui::Event::PointerMoved(grab + egui::vec2(0., 65.))]);
+    h.pointer(egui::pos2(-15., grab.y + 65.), false);
+    assert_eq!(h.app.state.view().chat_pins, [0, 2, 4]);
+    h.settle();
+    h.ctx
+        .memory_mut(|memory| memory.request_focus(egui::Id::new(CHAT_SEARCH_TRIGGER)));
+    h.key(egui::Key::Tab);
+    h.key(egui::Key::ArrowDown);
+    h.key_with(egui::Key::ArrowDown, egui::Modifiers::ALT);
+    assert_eq!(h.app.state.view().chat_pins, [0, 4, 2]);
+    h.settle();
+    h.key_with(egui::Key::ArrowUp, egui::Modifiers::ALT);
+    assert_eq!(h.app.state.view().chat_pins, [0, 2, 4]);
+    h.key(egui::Key::Enter);
+    assert_eq!(h.app.opened_chat, Some(2));
+}
+
+#[test]
 fn sidebar_search_reveals_matching_chats_and_escape_restores_pins() {
     let mut h = Harness::new();
     h.app.pane = WorkspacePane::Library;

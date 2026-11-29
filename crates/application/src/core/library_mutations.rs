@@ -13,6 +13,7 @@ pub(crate) enum LibraryMutation {
     Recover(i64),
     Delete(i64, Vec<i64>),
     TogglePin(i64),
+    MovePin(i64, i64),
 }
 impl LibraryCore {
     /// Mutate one library record and describe only the affected records.
@@ -34,6 +35,21 @@ impl LibraryCore {
                     settings: Some(Settings::from(&*state)),
                     ..Default::default()
                 };
+            }
+            LibraryMutation::MovePin(chat, target) => {
+                let from = state.chat_pins.iter().position(|&id| id == *chat);
+                let to = state.chat_pins.iter().position(|&id| id == *target);
+                if let (Some(from), Some(to)) = (from, to)
+                    && from != to
+                {
+                    let pin = state.chat_pins.remove(from);
+                    state.chat_pins.insert(to, pin);
+                    return ChangeSet {
+                        settings: Some(Settings::from(&*state)),
+                        ..Default::default()
+                    };
+                }
+                return ChangeSet::default();
             }
         };
         let before = state.playlists.iter().find(|p| p.id == chat).cloned();
@@ -67,7 +83,7 @@ impl LibraryCore {
                     old.tracks.retain(|t| !messages.contains(&t.message));
                 }
             }
-            LibraryMutation::TogglePin(_) => unreachable!(),
+            LibraryMutation::TogglePin(_) | LibraryMutation::MovePin(..) => unreachable!(),
         }
         let Some(after) = state.playlists.iter_mut().find(|p| p.id == chat) else {
             return ChangeSet::default();

@@ -301,7 +301,7 @@ pub(super) fn row_sense(ui: &Ui, rect: Rect) -> egui::Sense {
     }
 }
 
-fn take_key(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> bool {
+pub(super) fn take_key(ctx: &egui::Context, modifiers: Modifiers, key: Key) -> bool {
     let consumed = ctx.input_mut(|i| {
         let count = i.events.len();
         i.events.retain(|event| {
