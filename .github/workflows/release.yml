@@ -86,7 +86,9 @@ jobs:
             "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh verify "$TAG"
       - name: Record checksums
         working-directory: ${{ env.WORK }}/dist
-        run: sha256sum -- *.bottle.tar.gz > SHA256SUMS
+        run: |
+          sudo chown "$(id -u):$(id -g)" .
+          sha256sum -- *.bottle.tar.gz > SHA256SUMS
       - name: Store verified bottles and formulae
         id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
