@@ -704,36 +704,52 @@ fn manual_next_promotes_once_and_disregards_superseded_completion() {
 }
 
 #[test]
-fn unavailable_promotion_prepares_the_selected_occurrence_once() {
-    let mut state = State::default();
-    state
-        .session
-        .start(&[track(1), track(2), track(3)], 0, false);
-    let mut core = AppCore::new(state);
-    core.enable_streamed_next(true);
-    core.playback.state = crate::playback::PlaybackState::Playing;
-    let request = core
-        .command(AppCommand::Next)
-        .into_iter()
-        .find_map(|effect| match effect {
-            Effect::Player(PlayerCommand::PromoteNext { request, .. }) => Some(request),
-            _ => None,
-        })
-        .unwrap();
-    let selected = core.view().session.current().unwrap().entry_id;
-    let effects = core.event(AppEvent::Player(PlaybackEvent::NextUnavailable(request)));
-    let prepared: Vec<_> = effects
-        .into_iter()
-        .filter_map(|effect| match effect {
-            Effect::PreparePlayback { track, .. } => Some(track.entry_id),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(prepared, [selected]);
-    assert_eq!(core.view().session.current().unwrap().entry_id, selected);
-    assert_eq!(core.view().session.remaining()[0].message, 3);
-    assert!(
-        core.event(AppEvent::Player(PlaybackEvent::NextUnavailable(request)))
-            .is_empty()
-    );
+fn unavailable_or_interrupted_promotion_prepares_the_selected_occurrence_once() {
+    for interrupted in [false, true] {
+        let mut state = State::default();
+        state
+            .session
+            .start(&[track(1), track(2), track(3)], 0, false);
+        let mut core = AppCore::new(state);
+        core.enable_streamed_next(true);
+        core.playback.state = crate::playback::PlaybackState::Playing;
+        let request = core
+            .command(AppCommand::Next)
+            .into_iter()
+            .find_map(|effect| match effect {
+                Effect::Player(PlayerCommand::PromoteNext { request, .. }) => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        let selected = core.view().session.current().unwrap().entry_id;
+        let event = if interrupted {
+            PlaybackEvent::Failed {
+                error: AppError::Player("old stream broke".into()),
+                checkpoint: Some(3.),
+            }
+        } else {
+            PlaybackEvent::NextUnavailable(request)
+        };
+        let effects = core.event(AppEvent::Player(event));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Error(_)))
+        );
+        assert_eq!(core.view().session.position_ms(), 0);
+        let prepared: Vec<_> = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::PreparePlayback { track, .. } => Some(track.entry_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(prepared, [selected]);
+        assert_eq!(core.view().session.current().unwrap().entry_id, selected);
+        assert_eq!(core.view().session.remaining()[0].message, 3);
+        assert!(
+            core.event(AppEvent::Player(PlaybackEvent::NextUnavailable(request)))
+                .is_empty()
+        );
+    }
 }

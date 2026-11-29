@@ -122,11 +122,13 @@ Four transfers may be active with sixteen additional admitted requests. Permits
 live with response bodies. Partial-file reads observe cancellation. Playback
 waits while TDLib reports an active download and times out after 30 seconds
 without progress while the download is inactive. Speculative reads retain a
-30-second no-progress timeout. Each body keeps its file open until TDLib changes
-the path. Latest-state subscriptions to TDLib file updates cover the known
-contiguous downloaded range. A prefix query checks other offsets and backs up waits for
-missing data. Download leases coordinate streaming and offline consumers. Release
-cancels the TDLib transfer only when its last consumer disappears.
+30-second no-progress timeout. If a playback response ends prematurely, the
+decoder retries the read once from the first unread byte. Each body keeps its
+file open until TDLib changes the path. Latest-state subscriptions to TDLib file
+updates cover the known contiguous downloaded range. A prefix query checks other
+offsets and backs up waits for missing data. Download leases coordinate streaming
+and offline consumers. Release cancels the TDLib transfer only when its last
+consumer disappears.
 
 TDLib's temporary media cache is measured and trimmed through its storage API.
 The desktop serializes cleanup with statistics reads. Audio and artwork use
@@ -260,6 +262,23 @@ cargo build --workspace --locked --release
 cargo build --workspace --locked --release --no-default-features
 cargo test --workspace --locked --features native-tests --lib -- --test-threads=1
 ```
+
+Run the playback regression suite locally and before a release without TDLib
+or Telegram credentials:
+
+```sh
+cargo test --workspace --locked --no-default-features --features native-tests --lib -- --test-threads=1
+```
+
+This suite uses loopback sockets, an in-memory audio mixer and an injected
+output opener. To turn a playback incident into a regression test, start with
+the stage and cause in the daemon log (`Telegram stream interrupted` or
+`Audio output interrupted`). Inject the failure at the corresponding byte
+offset or after the mixer has consumed audio. Check the samples and position
+after recovery, or check the single failure event and resume position if
+recovery cannot succeed. Reproduce the failure before fixing it when possible.
+Exercise a real device disconnect, suspend/resume and authenticated streaming
+manually before a release.
 
 Native checks use the platform audio development libraries, TDLib with default
 features, and permission to bind loopback sockets. The opt-in CPAL test also

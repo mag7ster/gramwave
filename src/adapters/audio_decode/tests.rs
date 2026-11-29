@@ -5,7 +5,11 @@ use gramwave_application::tasks::Scheduler;
 use rodio::mixer::MixerSource;
 use serde_json::json;
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -144,6 +148,217 @@ fn streamed_vbr_checkpoint_waits_for_data_and_can_be_replaced() {
     player.shutdown(Duration::from_secs(1)).unwrap();
 }
 
+#[test]
+fn interrupted_stream_decodes_identically_after_one_retry() {
+    let fixture = Partial::new(include_bytes!("fixtures/seek-cbr.mp3"));
+    let runtime = fixture.scheduler.handle();
+    let open =
+        |path| Decode::open(path, None, runtime.clone(), CancellationToken::new(), None).unwrap();
+    let mut local = open(fixture.file.to_str().unwrap());
+    let mut remote = open(&fixture.url);
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
+    assert!(local.next(0., &mut expected).unwrap().is_some());
+    assert!(remote.next(0., &mut actual).unwrap().is_some());
+    assert_eq!(actual, expected);
+    fixture.prefix_errors.store(1, Relaxed);
+    *fixture.ready_range.lock().unwrap() = Some(PREFIX);
+    loop {
+        let local = local.next(0., &mut expected).unwrap();
+        let remote = remote.next(0., &mut actual).unwrap();
+        assert_eq!(
+            remote.as_ref().map(|pcm| pcm.position),
+            local.as_ref().map(|pcm| pcm.position)
+        );
+        if local.is_none() {
+            break;
+        }
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(fixture.prefix_errors.load(Relaxed), 0);
+    assert_eq!(fixture.requests.try_iter().collect::<Vec<_>>(), [0, PREFIX]);
+}
+
+#[test]
+fn stalled_playback_holds_position_and_handles_resume_failure_or_stop() {
+    #[derive(Debug)]
+    enum Outcome {
+        Resume,
+        Failure,
+        Stop,
+        Seek,
+        Next,
+    }
+    use Outcome::*;
+    for outcome in [Resume, Failure, Stop, Seek, Next] {
+        let fixture = Partial::new(include_bytes!("fixtures/seek-cbr.mp3"));
+        let format = (1.try_into().unwrap(), 44_100.try_into().unwrap());
+        let (mixer, mut output) = rodio::mixer::mixer(format.0, format.1);
+        let player = Player::with_test_mixer(fixture.scheduler.handle(), mixer, format).unwrap();
+        player
+            .command(PlayerCommand::Load {
+                path: fixture.url.clone(),
+                start_ms: 0,
+            })
+            .unwrap();
+        let mut events = Vec::new();
+        assert!(
+            capture(&player, &mut output, &mut events).is_some(),
+            "{outcome:?}"
+        );
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let before = loop {
+            assert!(Instant::now() < deadline, "{outcome:?}");
+            let snapshot = player.snapshot();
+            let silence = output
+                .by_ref()
+                .take(2048)
+                .filter(|&sample| sample != 0.)
+                .count()
+                == 0;
+            if snapshot.position > 0. && snapshot.buffering && silence {
+                thread::sleep(Duration::from_millis(20));
+                if player.snapshot().position == snapshot.position {
+                    break snapshot.position;
+                }
+            }
+            thread::sleep(Duration::from_millis(4));
+        };
+        assert_eq!(events, [PlaybackEvent::Loaded]);
+        assert!(player.drain().is_empty());
+        match outcome {
+            Resume => {
+                *fixture.ready_range.lock().unwrap() = Some(PREFIX);
+                events.clear();
+                assert!(capture(&player, &mut output, &mut events).is_some());
+                assert!(events.is_empty());
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while player.snapshot().position <= before || player.snapshot().buffering {
+                    assert!(Instant::now() < deadline);
+                    thread::yield_now();
+                }
+            }
+            Failure => {
+                fixture.prefix_errors.store(2, Relaxed);
+                let deadline = Instant::now() + Duration::from_secs(4);
+                loop {
+                    assert!(Instant::now() < deadline);
+                    let events = player.drain();
+                    if !events.is_empty() {
+                        assert!(
+                            matches!(events.as_slice(), [PlaybackEvent::Failed { checkpoint: Some(position), .. }] if *position == before)
+                        );
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(4));
+                }
+                assert_eq!(fixture.requests.try_iter().collect::<Vec<_>>(), [0, PREFIX]);
+            }
+            Seek => {
+                player.command(PlayerCommand::Seek(6.)).unwrap();
+                fixture.prefix_errors.store(2, Relaxed);
+                let offset = fixture.requested_seek();
+                *fixture.ready_range.lock().unwrap() = Some(offset);
+                events.clear();
+                let pcm = capture(&player, &mut output, &mut events).unwrap();
+                assert!(signal_power(&pcm, 44_100, 880.) > 5.);
+                assert!(events.is_empty());
+            }
+            Next => {
+                let next = gramwave_application::ports::QueuedPlayback {
+                    entry_id: gramwave_domain::QueueEntryId(2),
+                    revision: 0,
+                    path: fixture.file.display().to_string(),
+                };
+                let request = gramwave_application::tasks::Operation::new(1).key();
+                player
+                    .command(PlayerCommand::QueueNext(Some(next.clone())))
+                    .unwrap();
+                player
+                    .command(PlayerCommand::PromoteNext {
+                        request,
+                        entry_id: next.entry_id,
+                        revision: next.revision,
+                    })
+                    .unwrap();
+                fixture.prefix_errors.store(2, Relaxed);
+                events.clear();
+                assert!(capture(&player, &mut output, &mut events).is_some());
+                let deadline = Instant::now() + Duration::from_secs(1);
+                while !events
+                    .iter()
+                    .any(|event| matches!(event, PlaybackEvent::NextPromoted(..)))
+                {
+                    assert!(Instant::now() < deadline);
+                    events.extend(player.drain());
+                    thread::yield_now();
+                }
+                events.retain(|event| !matches!(event, PlaybackEvent::NextBuffering(_)));
+                assert_eq!(events, [PlaybackEvent::NextPromoted(request, next)]);
+            }
+            Stop => {
+                player.command(PlayerCommand::Stop).unwrap();
+                fixture.prefix_errors.store(2, Relaxed);
+                let deadline = Instant::now() + Duration::from_secs(4);
+                loop {
+                    assert!(Instant::now() < deadline);
+                    let events = player.drain();
+                    if !events.is_empty() {
+                        assert_eq!(events, [PlaybackEvent::Stopped]);
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(4));
+                }
+                assert!(player.is_idle());
+                assert!(!player.snapshot().buffering);
+                assert!(player.drain().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_speculative_stream_does_not_interrupt_the_current_audio() {
+    let fixture = Partial::with_prefix(include_bytes!("fixtures/seek-cbr.mp3"), 0);
+    let format = (1.try_into().unwrap(), 44_100.try_into().unwrap());
+    let (mixer, mut output) = rodio::mixer::mixer(format.0, format.1);
+    let player = Player::with_test_mixer(fixture.scheduler.handle(), mixer, format).unwrap();
+    player
+        .command(PlayerCommand::Load {
+            path: fixture.file.display().to_string(),
+            start_ms: 0,
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    assert!(capture(&player, &mut output, &mut events).is_some());
+    fixture.prefix_errors.store(1, Relaxed);
+    player
+        .command(PlayerCommand::QueueNext(Some(
+            gramwave_application::ports::QueuedPlayback {
+                entry_id: gramwave_domain::QueueEntryId(2),
+                revision: 0,
+                path: fixture.url.clone(),
+            },
+        )))
+        .unwrap();
+    assert_eq!(
+        fixture
+            .requests
+            .recv_timeout(Duration::from_secs(4))
+            .unwrap(),
+        0
+    );
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while fixture.prefix_errors.load(Relaxed) != 0 {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let pcm = capture(&player, &mut output, &mut events).unwrap();
+    assert!(signal_power(&pcm, 44_100, 440.) > 5.);
+    assert_eq!(events, [PlaybackEvent::Loaded]);
+    assert!(fixture.requests.try_recv().is_err());
+}
+
 const PREFIX: u64 = 8192;
 
 struct Partial {
@@ -154,6 +369,7 @@ struct Partial {
     url: String,
     requests: mpsc::Receiver<u64>,
     ready_range: Arc<Mutex<Option<u64>>>,
+    prefix_errors: Arc<AtomicUsize>,
 }
 
 impl Partial {
@@ -168,12 +384,21 @@ impl Partial {
         let size = raw.len() as u64;
         let ready_range = Arc::new(Mutex::new(None::<u64>));
         let published = ready_range.clone();
+        let prefix_errors = Arc::new(AtomicUsize::new(0));
+        let errors = prefix_errors.clone();
         let (requests, observed) = mpsc::channel();
         let file = path.clone();
         let telegram = Telegram::mock_rpc(move |request| {
             let offset = request["offset"].as_u64().unwrap_or_default();
             match request["@type"].as_str() {
                 Some("getFileDownloadedPrefixSize") => {
+                    if offset == prefix
+                        && errors
+                            .try_update(Relaxed, Relaxed, |count| count.checked_sub(1))
+                            .is_ok()
+                    {
+                        return json!({"@type":"error","code":500,"message":"Download interrupted"});
+                    }
                     let range = published.lock().unwrap();
                     json!({"size": if range.is_some_and(|start| offset >= start) {
                     size.saturating_sub(offset)
@@ -201,6 +426,7 @@ impl Partial {
             url: format!("{base}/1"),
             requests: observed,
             ready_range,
+            prefix_errors,
         }
     }
 
@@ -445,12 +671,10 @@ fn streamed_next_prepares_before_eof_and_survives_late_data() {
         while Instant::now() < deadline && !playback_events.contains(&expected) {
             output.by_ref().take(256).for_each(drop);
             playback_events.extend(player.drain());
-            assert!(
-                !playback_events.iter().any(|event| matches!(
-                    event,
-                    PlaybackEvent::Finished | PlaybackEvent::Failed(_)
-                ))
-            );
+            assert!(!playback_events.iter().any(|event| matches!(
+                event,
+                PlaybackEvent::Finished | PlaybackEvent::Failed { .. }
+            )));
             if prefix == 0 && fixture.requests.try_recv().is_ok() {
                 // Promotion changes priority while the first bytes are missing.
                 assert!(!playback_events.contains(&expected));

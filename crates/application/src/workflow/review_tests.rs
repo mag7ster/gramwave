@@ -93,6 +93,58 @@ fn resume_waits_for_play_preserves_position_on_failure_and_resets_for_next_occur
 }
 
 #[test]
+fn player_failure_saves_the_checkpoint_for_manual_retry_of_the_same_occurrence() {
+    let track = Track {
+        duration: 120,
+        ..song()
+    };
+    let mut state = State::default();
+    state.session.start(&[track.clone(), track], 0, false);
+    let current = state.session.current().unwrap().entry_id;
+    let next = state.session.remaining()[0].entry_id;
+    let mut core = AppCore::new(state);
+    let finish = |core: &mut AppCore, command| {
+        let (op, track, revision) = preparation(&core.command(command));
+        core.event(AppEvent::PlaybackPrepared {
+            request: op.key(),
+            revision,
+            result: Ok(PreparedPlayback {
+                track: track.into(),
+                path: Some("media".into()),
+            }),
+        })
+    };
+    finish(&mut core, AppCommand::Pause(false));
+    core.event(AppEvent::Player(PlaybackEvent::Loaded));
+    let error = AppError::Player("connection lost".into());
+    let effects = core.event(AppEvent::Player(PlaybackEvent::Failed {
+        error: error.clone(),
+        checkpoint: Some(37.625),
+    }));
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Error(actual) if *actual == error))
+            .count(),
+        1
+    );
+    assert_eq!(core.playback().state(), PlaybackState::Failed);
+    assert_eq!(core.view().session.position_ms(), 37_625);
+
+    let failed_track = core.playback.target.clone().unwrap();
+    let effects = finish(&mut core, AppCommand::Play(failed_track));
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::Player(PlayerCommand::Load {
+            start_ms: 37_625,
+            ..
+        })
+    )));
+    assert_eq!(core.view().session.current().unwrap().entry_id, current);
+    assert_eq!(core.view().session.remaining()[0].entry_id, next);
+}
+
+#[test]
 fn retrying_failed_playback_prepares_again_despite_previous_duration() {
     let mut core = AppCore::new(State::default());
     let (failed, target, revision) =
@@ -281,7 +333,10 @@ fn native_stop_submission_failure_cancels_preparation_and_rejects_late_success()
     );
     let (operation, track, revision) = preparation(&effects);
     let error = AppError::Player("mpv worker is closed".into());
-    let effects = core.event(AppEvent::Player(PlaybackEvent::Failed(error.clone())));
+    let effects = core.event(AppEvent::Player(PlaybackEvent::Failed {
+        error: error.clone(),
+        checkpoint: None,
+    }));
     assert!(effects.iter().any(|effect| matches!(effect,
         Effect::Error(actual) if actual == &error
     )));

@@ -865,8 +865,13 @@ impl AppCore {
             {
                 self.playback.waiting_for_next_pcm = true;
             }
-            AppEvent::Player(PlaybackEvent::NextUnavailable(request))
-                if self.playback.promoting_next && self.playback.accepts(request) =>
+            AppEvent::Player(
+                event @ (PlaybackEvent::NextUnavailable(_) | PlaybackEvent::Failed { .. }),
+            ) if self.playback.promoting_next
+                && match event {
+                    PlaybackEvent::NextUnavailable(request) => self.playback.accepts(request),
+                    _ => true,
+                } =>
             {
                 if let Some(track) = self.playback.target.clone() {
                     let paused = self.playback.state.paused();
@@ -954,7 +959,11 @@ impl AppCore {
             {
                 return self.command(AppCommand::Advance(true));
             }
-            AppEvent::Player(PlaybackEvent::Failed(error)) => {
+            AppEvent::Player(PlaybackEvent::Failed { error, checkpoint }) => {
+                self.save_playback_position(crate::ports::PlayerSnapshot {
+                    checkpoint_position: checkpoint,
+                    ..Default::default()
+                });
                 effects.push(self.playback.fail(error))
             }
             AppEvent::Player(_) => {}

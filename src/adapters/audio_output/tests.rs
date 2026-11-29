@@ -41,62 +41,207 @@ fn events_until(
 
 #[test]
 fn output_error_closes_the_stream_and_play_can_retry() {
+    for kind in [
+        CpalErrorKind::DeviceNotAvailable,
+        CpalErrorKind::StreamInvalidated,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.ogg");
+        std::fs::write(&path, include_bytes!("../audio_decode/fixtures/voice.ogg")).unwrap();
+        let tasks = Scheduler::new();
+        let (mixers, output) = mpsc::channel();
+        let initial_sink = Arc::new(());
+        let mut sink = Some(initial_sink.clone());
+        let mut attempts = 0;
+        let player = Player::start(Waker::default(), tasks.handle(), move |_, _| {
+            attempts += 1;
+            if attempts == 2 {
+                return Err("device unavailable".into());
+            }
+            let format = if attempts == 1 {
+                (1.try_into().unwrap(), 48_000.try_into().unwrap())
+            } else {
+                (2.try_into().unwrap(), 44_100.try_into().unwrap())
+            };
+            let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+            mixers.send(source).unwrap();
+            Ok((mixer, format, sink.take().unwrap_or_default()))
+        })
+        .unwrap();
+        let mut initial_output = output.recv_timeout(Duration::from_secs(1)).unwrap();
+        let load = || {
+            player
+                .command(PlayerCommand::Load {
+                    path: path.display().to_string(),
+                    start_ms: 0,
+                })
+                .unwrap();
+        };
+        player.command(PlayerCommand::Volume(35.)).unwrap();
+        load();
+        events_until(&player, &mut initial_output, &PlaybackEvent::Loaded);
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while initial_output.by_ref().take(512).all(|sample| sample == 0.) {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(4));
+        }
+        player
+            .messages
+            .send(Message::OutputError(0, kind, "stream failed".into()))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            assert!(Instant::now() < deadline);
+            if let Some(PlaybackEvent::Failed { error, checkpoint }) =
+                player.drain().into_iter().next()
+            {
+                let expected = if kind == CpalErrorKind::StreamInvalidated {
+                    "stream failed. Could not reopen audio output: device unavailable"
+                } else {
+                    "stream failed"
+                };
+                assert_eq!(error, AppError::Player(expected.into()));
+                assert!(checkpoint.is_some_and(|position| position > 0.));
+                break;
+            }
+            thread::sleep(Duration::from_millis(4));
+        }
+        assert_eq!(Arc::strong_count(&initial_sink), 1);
+
+        if kind == CpalErrorKind::DeviceNotAvailable {
+            load();
+            events_until(
+                &player,
+                &mut initial_output,
+                &PlaybackEvent::Failed {
+                    error: AppError::Player("device unavailable".into()),
+                    checkpoint: None,
+                },
+            );
+        }
+        load();
+        let mut reopened = output.recv_timeout(Duration::from_secs(1)).unwrap();
+        events_until(&player, &mut reopened, &PlaybackEvent::Finished);
+        assert_eq!(player.snapshot().volume, 35.);
+    }
+}
+
+#[test]
+fn invalidated_output_resumes_once_with_the_current_position_and_controls() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("voice.ogg");
-    std::fs::write(&path, include_bytes!("../audio_decode/fixtures/voice.ogg")).unwrap();
+    let path = dir.path().join("tone.wav");
+    constant_wav(&path, 48_000, 1, 96_000, 12_000);
     let tasks = Scheduler::new();
     let (mixers, output) = mpsc::channel();
-    let initial_sink = Arc::new(());
-    let mut sink = Some(initial_sink.clone());
-    let mut attempts = 0;
-    let player = Player::start(Waker::default(), tasks.handle(), move |_| {
-        attempts += 1;
-        if attempts == 2 {
-            return Err("device unavailable".into());
-        }
-        let format = if attempts == 1 {
-            (1.try_into().unwrap(), 48_000.try_into().unwrap())
-        } else {
-            (2.try_into().unwrap(), 44_100.try_into().unwrap())
-        };
+    let player = Player::start(Waker::default(), tasks.handle(), move |_, id| {
+        let format = (
+            1.try_into().unwrap(),
+            if id == 0 { 48_000 } else { 44_100 }.try_into().unwrap(),
+        );
         let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
         mixers.send(source).unwrap();
-        Ok((mixer, format, sink.take().unwrap_or_default()))
+        Ok((mixer, format, ()))
     })
     .unwrap();
-    let mut initial_output = output.recv_timeout(Duration::from_secs(1)).unwrap();
-    let load = || {
-        player
-            .command(PlayerCommand::Load {
-                path: path.display().to_string(),
-                start_ms: 0,
-            })
-            .unwrap();
-    };
+    let mut first = output.recv_timeout(Duration::from_secs(1)).unwrap();
     player.command(PlayerCommand::Volume(35.)).unwrap();
-    load();
-    events_until(&player, &mut initial_output, &PlaybackEvent::Loaded);
     player
-        .messages
-        .send(Message::OutputError("stream failed".into()))
+        .command(PlayerCommand::Load {
+            path: path.display().to_string(),
+            start_ms: 700,
+        })
         .unwrap();
-    events_until(
-        &player,
-        &mut initial_output,
-        &PlaybackEvent::Failed(AppError::Player("stream failed".into())),
-    );
-    assert_eq!(Arc::strong_count(&initial_sink), 1);
-
-    load();
-    events_until(
-        &player,
-        &mut initial_output,
-        &PlaybackEvent::Failed(AppError::Player("device unavailable".into())),
-    );
-    load();
-    let mut reopened = output.recv_timeout(Duration::from_secs(1)).unwrap();
-    events_until(&player, &mut reopened, &PlaybackEvent::Finished);
+    events_until(&player, &mut first, &PlaybackEvent::Loaded);
+    player.command(PlayerCommand::Pause(true)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !player.snapshot().paused {
+        assert!(Instant::now() < deadline);
+        thread::yield_now();
+    }
+    let before = player.snapshot().position;
+    let invalidate = |id| {
+        player
+            .messages
+            .send(Message::OutputError(
+                id,
+                CpalErrorKind::StreamInvalidated,
+                "invalidated".into(),
+            ))
+            .unwrap()
+    };
+    invalidate(0);
+    let mut reopened = output.recv_timeout(Duration::from_secs(4)).unwrap();
+    invalidate(0); // A callback from the disposed output.
+    assert!(reopened.by_ref().take(2048).all(|sample| sample == 0.));
+    assert!(player.snapshot().paused);
+    player.command(PlayerCommand::Pause(false)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(Instant::now() < deadline);
+        assert!(player.drain().is_empty());
+        if reopened.by_ref().take(256).any(|sample| sample > 0.) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
+    invalidate(1);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(Instant::now() < deadline);
+        if let Some(PlaybackEvent::Failed { error, checkpoint }) = player.drain().into_iter().next()
+        {
+            assert_eq!(error, AppError::Player("invalidated".into()));
+            assert!(
+                checkpoint.is_some_and(|position| position >= before && position - before < 0.05)
+            );
+            break;
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
     assert_eq!(player.snapshot().volume, 35.);
+    assert!(output.try_recv().is_err());
+}
+
+#[test]
+fn corrupt_media_fails_instead_of_finishing_or_advancing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("corrupt.mp3");
+    let next = dir.path().join("next.wav");
+    std::fs::write(&path, b"ID3").unwrap();
+    constant_wav(&next, 48_000, 1, 48_000, 12_000);
+    let tasks = Scheduler::new();
+    let (player, mut output) = player(&tasks);
+    player
+        .command(PlayerCommand::Load {
+            path: path.display().to_string(),
+            start_ms: 0,
+        })
+        .unwrap();
+    player
+        .command(PlayerCommand::QueueNext(Some(QueuedPlayback {
+            entry_id: QueueEntryId(2),
+            revision: 0,
+            path: next.display().to_string(),
+        })))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        assert!(Instant::now() < deadline);
+        assert!(output.by_ref().take(512).all(|sample| sample == 0.));
+        let events = player.drain();
+        if !events.is_empty() {
+            assert!(matches!(
+                events.as_slice(),
+                [PlaybackEvent::Failed {
+                    checkpoint: None,
+                    ..
+                }]
+            ));
+            assert!(player.is_idle());
+            break;
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
 }
 
 #[test]

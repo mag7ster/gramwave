@@ -345,7 +345,10 @@ impl App {
                         let result = player.command(command);
                         if let Err(error) = result {
                             self.core_event(AppEvent::Player(
-                                gramwave_application::ports::PlaybackEvent::Failed(error),
+                                gramwave_application::ports::PlaybackEvent::Failed {
+                                    error,
+                                    checkpoint: None,
+                                },
                             ));
                         }
                     }

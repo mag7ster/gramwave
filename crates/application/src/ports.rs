@@ -7,7 +7,10 @@ pub enum PlaybackEvent {
     NextUnavailable(crate::tasks::RequestId),
     Finished,
     Stopped,
-    Failed(crate::AppError),
+    Failed {
+        error: crate::AppError,
+        checkpoint: Option<f64>,
+    },
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlayerCommand {
@@ -37,6 +40,8 @@ pub struct QueuedPlayback {
 pub struct PlayerSnapshot {
     pub paused: bool,
     pub seeking: bool,
+    /// Playback is active and waiting for audio frames.
+    pub buffering: bool,
     pub position: f64,
     /// Playback time from the audio output clock, when available.
     pub audio_position: Option<f64>,

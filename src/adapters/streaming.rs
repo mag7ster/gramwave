@@ -202,6 +202,14 @@ async fn response(
         let bytes = transfer
             .next(stall_timeout)
             .await
+            .inspect_err(|error| {
+                if !transfer.speculative && !transfer.endpoint.cancel.is_cancelled() {
+                    eprintln!(
+                        "Telegram stream interrupted at byte {}: {error}",
+                        transfer.position
+                    );
+                }
+            })
             .map_err(io::Error::other)?;
         Ok(Some((Bytes::from(bytes), transfer)))
     });

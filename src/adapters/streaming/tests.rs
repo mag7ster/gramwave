@@ -21,6 +21,48 @@ mod streaming_tests {
         io::{Read, Write},
         net::TcpStream,
     };
+
+    #[test]
+    fn playback_resumes_at_the_unread_offset_after_a_body_error() {
+        use crate::adapters::audio_source::HttpSource;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("media");
+        std::fs::write(&path, b"01234567").unwrap();
+        let mut interrupted = false;
+        let (requests, offsets) = mpsc::channel();
+        let tg = Telegram::mock_rpc(move |request| {
+            match request["@type"].as_str() {
+                Some("getFileDownloadedPrefixSize") => {
+                    interrupted = true;
+                    return json!({"@type":"error","code":500,"message":"Download interrupted"});
+                }
+                Some("downloadFile") => requests.send(request["offset"].as_u64().unwrap()).unwrap(),
+                _ => {}
+            }
+            json!({"@type":"file","id":1,"size":8,"local":{
+                "path":path,"downloaded_prefix_size":4,"is_downloading_completed":interrupted
+            }})
+        });
+        let workers = crate::application::tasks::Scheduler::new();
+        let (base, mut server) = serve(tg, workers.handle()).unwrap();
+        let mut source = HttpSource::open(
+            &format!("{base}/1"),
+            workers.handle(),
+            CancellationToken::new(),
+            None,
+        )
+        .unwrap();
+        let mut first = [0; 4];
+        source.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"0123");
+        let mut rest = Vec::new();
+        source.read_to_end(&mut rest).unwrap();
+        assert_eq!(rest, b"4567");
+        assert_eq!(offsets.try_iter().collect::<Vec<_>>(), [0, 4]);
+        server.shutdown(Duration::from_secs(3)).unwrap();
+    }
+
     #[test]
     fn cached_range_roundtrip() {
         let temp = tempfile::tempdir().unwrap();

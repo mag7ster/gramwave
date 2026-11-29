@@ -394,6 +394,7 @@ fn previous_restarts_after_three_seconds_then_switches() {
         fn snapshot(&self) -> crate::application::ports::PlayerSnapshot {
             crate::application::ports::PlayerSnapshot {
                 paused: false,
+                buffering: false,
                 seeking: false,
                 position: self.position.get(),
                 audio_position: None,

@@ -39,22 +39,28 @@ enum Message {
     Command(u64, u64, PlayerCommand),
     Ready(u64, Prepared),
     Failed(u64, String),
-    OutputError(String),
+    OutputError(u64, CpalErrorKind, String),
     Shutdown,
 }
 
 impl Player {
     pub(crate) fn new(wake: Waker, runtime: Handle) -> Result<Self, String> {
-        Self::start(wake, runtime, |messages| {
+        Self::start(wake, runtime, |messages, sink_id| {
             // CPAL can report the same poll error until the sink is dropped.
             let mut report = Some(messages);
             let mut output = DeviceSinkBuilder::from_default_device()
                 .map_err(|e| e.to_string())?
                 .with_error_callback(move |error| {
-                    if error.kind() != CpalErrorKind::Xrun
-                        && let Some(messages) = report.take()
+                    if !matches!(
+                        error.kind(),
+                        CpalErrorKind::Xrun | CpalErrorKind::DeviceChanged
+                    ) && let Some(messages) = report.take()
                     {
-                        let _ = messages.send(Message::OutputError(error.to_string()));
+                        let _ = messages.send(Message::OutputError(
+                            sink_id,
+                            error.kind(),
+                            error.to_string(),
+                        ));
                     }
                 })
                 .open_sink_or_fallback()
@@ -74,7 +80,7 @@ impl Player {
         mixer: Mixer,
         format: OutputFormat,
     ) -> Result<Self, String> {
-        Self::start(Waker::default(), runtime, move |_| {
+        Self::start(Waker::default(), runtime, move |_, _| {
             Ok((mixer.clone(), format, ()))
         })
     }
@@ -82,7 +88,7 @@ impl Player {
     fn start<T: 'static>(
         wake: Waker,
         runtime: Handle,
-        mut open: impl FnMut(mpsc::Sender<Message>) -> Result<(Mixer, OutputFormat, T), String>
+        mut open: impl FnMut(mpsc::Sender<Message>, u64) -> Result<(Mixer, OutputFormat, T), String>
         + Send
         + 'static,
     ) -> Result<Self, String> {
@@ -99,7 +105,7 @@ impl Player {
         let worker = thread::Builder::new()
             .name("gramwave-audio".into())
             .spawn(move || {
-                let (mixer, format, sink) = match open(worker_messages.clone()) {
+                let (mixer, format, sink) = match open(worker_messages.clone(), 0) {
                     Ok(output) => output,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -179,6 +185,7 @@ impl PlayerBackend for Player {
         let (generation, mut snapshot, _) = *self.snapshot.lock().unwrap();
         if generation != self.generation.load(Relaxed) {
             snapshot.checkpoint_position = None;
+            snapshot.buffering = false;
         }
         snapshot
     }
@@ -228,6 +235,7 @@ struct Owner {
     next: Option<(QueuedPlayback, Track)>,
     promoting: Option<(RequestId, u64)>,
     resolving_next: bool,
+    recovered_output: bool,
     snapshot: PlayerSnapshot,
 }
 
@@ -237,6 +245,7 @@ struct Track {
     cancel: CancellationToken,
     prepared: Option<Prepared>,
     seeking: bool,
+    checkpoint: Option<f64>,
     promote: Option<CancellationToken>,
     file: Option<Arc<File>>,
 }
@@ -260,6 +269,7 @@ struct Progress {
     played: AtomicU64,
     eof: AtomicBool,
     drained: AtomicBool,
+    starved: AtomicBool,
 }
 
 struct Controls {
@@ -359,9 +369,11 @@ impl Output {
                 }
             }
         }
-        self.current
-            .as_ref()
-            .is_some_and(|track| track.audio.ring.slots() >= usize::from(self.format.0.get()))
+        self.current.as_ref().is_some_and(|track| {
+            let ready = track.audio.ring.slots() >= usize::from(self.format.0.get());
+            track.audio.progress.starved.store(!ready, Relaxed);
+            ready
+        })
     }
 }
 
@@ -435,6 +447,7 @@ impl Owner {
             next: None,
             promoting: None,
             resolving_next: false,
+            recovered_output: false,
             snapshot: PlayerSnapshot {
                 volume: 100.,
                 ..Default::default()
@@ -525,9 +538,35 @@ impl Owner {
             cancel,
             prepared: None,
             seeking,
+            checkpoint: None,
             promote,
             file: None,
         }
+    }
+
+    fn restart_current(
+        &mut self,
+        current: Track,
+        position: f64,
+        seeking: bool,
+        checkpoint: Option<f64>,
+    ) {
+        current.cancel.cancel();
+        let mut replacement = self.start(
+            current.path.clone(),
+            position,
+            seeking,
+            current.file.clone(),
+            false,
+        );
+        replacement.file = current.file.clone();
+        replacement.checkpoint = checkpoint;
+        self.current = Some(replacement);
+        if let Some((queued, _)) = self.next.take() {
+            let next = self.start(queued.path.clone(), 0., false, None, true);
+            self.next = Some((queued, next));
+        }
+        self.reset_position(position, self.snapshot.duration, seeking);
     }
 
     fn apply(&mut self, message: Message, events: &mut Vec<PlaybackEvent>) -> bool {
@@ -537,6 +576,7 @@ impl Owner {
                 self.set_generation(generation, events);
                 match command {
                     PlayerCommand::Load { path, start_ms } => {
+                        self.recovered_output = false;
                         self.current.take();
                         self.next.take();
                         self.resolving_next = false;
@@ -551,21 +591,8 @@ impl Owner {
                             } else {
                                 seconds.max(0.)
                             };
-                            let queued = self.next.take().map(|(queued, _)| queued);
-                            current.cancel.cancel();
-                            self.reset_position(seconds, self.snapshot.duration, true);
-                            self.current = Some(self.start(
-                                current.path.clone(),
-                                seconds,
-                                true,
-                                current.file.clone(),
-                                false,
-                            ));
-                            self.current.as_mut().unwrap().file = current.file.clone();
-                            if let Some(queued) = queued {
-                                let track = self.start(queued.path.clone(), 0., false, None, true);
-                                self.next = Some((queued, track));
-                            }
+                            let checkpoint = self.checkpoint(&current);
+                            self.restart_current(current, seconds, true, checkpoint);
                         }
                     }
                     PlayerCommand::Stop => {
@@ -658,8 +685,7 @@ impl Owner {
                     }
                 }
             }
-            Message::OutputError(error) if self.current.is_some() => self.fail(error, events),
-            Message::OutputError(_) => {}
+            Message::OutputError(..) => unreachable!("output errors are handled by the sink owner"),
         }
         true
     }
@@ -674,14 +700,34 @@ impl Owner {
         }
     }
 
+    fn checkpoint(&self, track: &Track) -> Option<f64> {
+        track
+            .prepared
+            .as_ref()
+            .and_then(|ready| {
+                let played = ready.progress.played.load(Relaxed);
+                (played > 0)
+                    .then(|| ready.pcm.position + played as f64 / f64::from(self.format.1.get()))
+            })
+            .or(track.checkpoint)
+    }
+
     fn fail(&mut self, error: String, events: &mut Vec<PlaybackEvent>) {
+        let checkpoint = self
+            .current
+            .as_ref()
+            .filter(|_| self.promoting.is_none())
+            .and_then(|track| self.checkpoint(track));
         self.current.take();
         self.current_queued = None;
         self.next.take();
         self.promoting = None;
         self.resolving_next = false;
         self.reset_position(0., 0., false);
-        events.push(PlaybackEvent::Failed(AppError::Player(error)));
+        events.push(PlaybackEvent::Failed {
+            error: AppError::Player(error),
+            checkpoint,
+        });
     }
 
     fn reset_position(&mut self, position: f64, duration: f64, seeking: bool) {
@@ -704,6 +750,7 @@ impl Owner {
                 promote.cancel();
             }
             track.file = track.prepared.as_ref().and_then(|ready| ready.file.clone());
+            self.recovered_output = false;
             self.current = Some(track);
             self.current_queued = Some(next.clone());
             events.push(match self.promoting.take() {
@@ -734,6 +781,14 @@ impl Owner {
                 events.push(PlaybackEvent::Finished);
             }
         }
+        self.snapshot.buffering = !self.snapshot.paused
+            && self.current.as_ref().is_some_and(|track| {
+                track.prepared.as_ref().is_none_or(|ready| {
+                    ready.progress.played.load(Relaxed) == 0
+                        || ready.progress.starved.load(Relaxed)
+                        || ready.progress.drained.load(Relaxed)
+                })
+            });
         let current = self.current.as_mut().filter(|_| self.promoting.is_none());
         let next = self.next.as_mut().map(|(_, track)| track);
         for (track, epoch) in [(current, None), (next, Some(self.next_epoch))] {
@@ -795,9 +850,17 @@ impl Owner {
         snapshot: Arc<Mutex<(u64, PlayerSnapshot, bool)>>,
         wake: Waker,
         sink: T,
-        mut open: impl FnMut(mpsc::Sender<Message>) -> Result<(Mixer, OutputFormat, T), String>,
+        mut open: impl FnMut(mpsc::Sender<Message>, u64) -> Result<(Mixer, OutputFormat, T), String>,
     ) {
         let mut sink = Some(sink);
+        let mut sink_id = 0;
+        let mut reopen = |owner: &mut Self, sink_id: &mut u64| {
+            *sink_id += 1;
+            let (mixer, format, output) = open(owner.messages.clone(), *sink_id)?;
+            (owner.output, owner.retired) = Self::connect_output(mixer, format, &owner.controls);
+            owner.format = format;
+            Ok(output)
+        };
         loop {
             let first = if self.current.is_some() {
                 match input.recv_timeout(POLL) {
@@ -816,17 +879,62 @@ impl Owner {
             self.reconcile_output(&mut events);
             for message in first.into_iter().chain(input.try_iter()) {
                 match &message {
-                    Message::OutputError(_) => drop(sink.take()),
+                    Message::OutputError(id, kind, reason) => {
+                        if *id != sink_id || sink.is_none() {
+                            continue;
+                        }
+                        drop(sink.take());
+                        eprintln!("Audio output interrupted: {reason}");
+                        if let Some((request, _)) = self.promoting.take() {
+                            self.current.take();
+                            self.current_queued = None;
+                            self.next.take();
+                            self.resolving_next = false;
+                            events.push(PlaybackEvent::NextUnavailable(request));
+                        } else if let Some(current) = self.current.as_ref() {
+                            if *kind == CpalErrorKind::StreamInvalidated && !self.recovered_output {
+                                let checkpoint = self.checkpoint(current);
+                                let position = if self.snapshot.seeking {
+                                    self.snapshot.position
+                                } else {
+                                    checkpoint.unwrap_or(self.snapshot.position)
+                                };
+                                if !self.snapshot.paused {
+                                    self.snapshot.buffering = true;
+                                    *snapshot.lock().unwrap() =
+                                        (self.generation, self.snapshot, false);
+                                    wake.wake();
+                                }
+                                match reopen(self, &mut sink_id) {
+                                    Ok(output) => {
+                                        sink = Some(output);
+                                        self.recovered_output = true;
+                                        let current = self.current.take().unwrap();
+                                        let seeking = current.seeking || current.prepared.is_some();
+                                        self.restart_current(
+                                            current, position, seeking, checkpoint,
+                                        );
+                                        eprintln!("Audio output reopened");
+                                    }
+                                    Err(error) => {
+                                        let error = format!(
+                                            "{reason}. Could not reopen audio output: {error}"
+                                        );
+                                        eprintln!("{error}");
+                                        self.fail(error, &mut events);
+                                    }
+                                }
+                            } else {
+                                self.fail(reason.clone(), &mut events);
+                            }
+                        }
+                        continue;
+                    }
                     Message::Command(generation, _, PlayerCommand::Load { .. })
                         if sink.is_none() =>
                     {
-                        match open(self.messages.clone()) {
-                            Ok((mixer, format, output)) => {
-                                (self.output, self.retired) =
-                                    Self::connect_output(mixer, format, &self.controls);
-                                self.format = format;
-                                sink = Some(output);
-                            }
+                        match reopen(self, &mut sink_id) {
+                            Ok(output) => sink = Some(output),
                             Err(error) => {
                                 self.set_generation(*generation, &mut events);
                                 self.fail(error, &mut events);
@@ -841,8 +949,13 @@ impl Owner {
                 }
             }
             self.update(&mut events);
-            *snapshot.lock().unwrap() = (self.generation, self.snapshot, self.current.is_none());
-            if commanded || !events.is_empty() {
+            let buffering_changed = {
+                let mut previous = snapshot.lock().unwrap();
+                let changed = previous.1.buffering != self.snapshot.buffering;
+                *previous = (self.generation, self.snapshot, self.current.is_none());
+                changed
+            };
+            if commanded || buffering_changed || !events.is_empty() {
                 for event in events {
                     let _ = notify.send((self.generation, event));
                 }

@@ -23,35 +23,67 @@ impl PlayerBackend for Clock {
 }
 
 #[test]
-fn loading_track_animates_the_play_button_and_leaves_it_clickable() {
-    for size in [egui::vec2(1240., 800.), egui::vec2(500., 125.)] {
-        let mut h = Harness::new();
-        h.size = size;
-        crate::demo::apply(&mut h.app, "loading");
-        h.settle();
-        assert!(menu_text(&mut h, "Loading track…").is_empty());
-        let frame = h.frame(vec![]);
-        let button = frame
-            .shapes
-            .iter()
-            .find_map(|painted| match &painted.shape {
-                egui::Shape::Rect(shape)
-                    if shape.corner_radius == egui::CornerRadius::same(22)
-                        && (shape.rect.width() - 44.).abs() < 1.
-                        && shape.rect.center().y > size.y / 2. - 20. =>
-                {
-                    Some(shape.rect)
-                }
-                _ => None,
-            })
-            .unwrap();
-        assert!(frame.shapes.iter().any(|painted| match &painted.shape {
-            egui::Shape::Path(path) =>
-                path.points.len() >= 8 && path.points.iter().all(|&point| button.contains(point)),
+fn loading_or_buffering_animates_until_play_is_paused_or_resumes() {
+    let has_spinner = |frame: &egui::FullOutput, button: egui::Rect| {
+        frame.shapes.iter().any(|painted| match &painted.shape {
+            egui::Shape::Path(path) => {
+                path.points.len() >= 8 && path.points.iter().all(|&point| button.contains(point))
+            }
             _ => false,
-        }));
-        h.click(button.center());
-        assert!(h.app.state.playback().state().paused());
+        })
+    };
+    for size in [egui::vec2(1240., 800.), egui::vec2(500., 125.)] {
+        for scenario in ["loading", "playing"] {
+            let mut h = Harness::new();
+            h.size = size;
+            crate::demo::apply(&mut h.app, scenario);
+            if scenario == "playing" {
+                h.app.player = Some(Box::new(Clock(PlayerSnapshot {
+                    buffering: true,
+                    duration: 180.,
+                    ..Default::default()
+                })));
+            }
+            h.settle();
+            let frame = h.frame(vec![]);
+            let button = frame
+                .shapes
+                .iter()
+                .find_map(|painted| match &painted.shape {
+                    egui::Shape::Rect(shape)
+                        if shape.corner_radius == egui::CornerRadius::same(22)
+                            && (shape.rect.width() - 44.).abs() < 1.
+                            && shape.rect.center().y > size.y / 2. - 20. =>
+                    {
+                        Some(shape.rect)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(has_spinner(&frame, button));
+            h.click(button.center());
+            assert!(h.app.state.playback().state().paused());
+            assert!(!has_spinner(&h.frame(vec![]), button));
+            if scenario == "playing" {
+                h.click(button.center());
+                assert!(has_spinner(&h.frame(vec![]), button));
+                h.app.player = Some(Box::new(Clock(PlayerSnapshot::default())));
+                assert!(!has_spinner(&h.frame(vec![]), button));
+                h.app.player = Some(Box::new(Clock(PlayerSnapshot {
+                    buffering: true,
+                    duration: 180.,
+                    ..Default::default()
+                })));
+                h.app
+                    .core_event(gramwave_application::workflow::AppEvent::Player(
+                        PlaybackEvent::Failed {
+                            error: AppError::Player("interrupted".into()),
+                            checkpoint: None,
+                        },
+                    ));
+                assert!(!has_spinner(&h.frame(vec![]), button));
+            }
+        }
     }
 }
 

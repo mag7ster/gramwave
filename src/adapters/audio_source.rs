@@ -149,6 +149,7 @@ impl Read for HttpSource {
         if destination.is_empty() || self.offset >= self.size {
             return Ok(0);
         }
+        let mut retried = false;
         loop {
             if self.transfer.as_ref().is_some_and(|transfer| {
                 transfer.end < self.offset
@@ -186,9 +187,15 @@ impl Read for HttpSource {
                             .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "Incomplete loopback range"))?
                             .map(Some).map_err(io::Error::other),
                     }
-                })?;
-                if let Some(frame) = frame {
-                    transfer.bytes = frame.into_data().unwrap_or_default();
+                });
+                match frame {
+                    Ok(Some(frame)) => transfer.bytes = frame.into_data().unwrap_or_default(),
+                    Ok(None) => {}
+                    Err(_) if !retried && !transfer.speculative && !self.cancel.is_cancelled() => {
+                        retried = true;
+                        self.transfer = None;
+                    }
+                    Err(error) => return Err(error),
                 }
                 continue;
             }

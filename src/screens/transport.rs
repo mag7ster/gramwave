@@ -109,11 +109,17 @@ impl App {
         if button(&mut playback, Icon::Previous, "Previous") {
             self.execute(AppCommand::Previous);
         }
-        let waiting = self.state.queue_waiting();
-        let loading = waiting || self.state.playback().shows_loading();
-        let icon = if self.state.playback().state().paused()
-            || self.state.view().session.current().is_none()
-        {
+        let playback_state = self.state.playback();
+        let paused = playback_state.state().paused();
+        let waiting = self.state.queue_waiting() && !paused;
+        let loading = !paused
+            && (waiting
+                || playback_state.shows_loading()
+                || self
+                    .player
+                    .as_ref()
+                    .is_some_and(|player| player.snapshot().buffering));
+        let icon = if paused || self.state.view().session.current().is_none() {
             Icon::Play
         } else {
             Icon::Pause
