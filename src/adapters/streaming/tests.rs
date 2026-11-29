@@ -90,9 +90,17 @@ fn head_ranges_permits_and_cancellation_follow_body_lifetime() {
             }
             let active = endpoint.active.clone().acquire_owned().await.unwrap();
             let admission = endpoint.admission.clone().acquire_owned().await.unwrap();
-            response(endpoint, 1, method, headers, admission, active)
-                .await
-                .unwrap()
+            response(
+                endpoint,
+                1,
+                method,
+                headers,
+                admission,
+                active,
+                STALL_TIMEOUT,
+            )
+            .await
+            .unwrap()
         }
         let head = request(endpoint.clone(), Method::HEAD, None).await;
         assert_eq!(head.status(), StatusCode::OK);
@@ -125,6 +133,82 @@ fn head_ranges_permits_and_cancellation_follow_body_lifetime() {
         endpoint.cancel.cancel();
         assert!(axum::body::to_bytes(body.into_body(), 32).await.is_err());
         assert_eq!(endpoint.active.available_permits(), 4);
+    });
+}
+
+#[test]
+fn active_playback_range_waits_for_data_beyond_the_stall_timeout() {
+    use futures_util::StreamExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("media");
+    std::fs::write(&path, b"01234567").unwrap();
+    let tg = Telegram::mock_rpc(move |request| match request["@type"].as_str() {
+        Some("getFileDownloadedPrefixSize") => json!({"size":0}),
+        _ => json!({"@type":"file","id":1,"size":8,"local":{"is_downloading_active":true}}),
+    });
+    let endpoint = Endpoint {
+        tg: tg.clone(),
+        token: "secret".into(),
+        cancel: Default::default(),
+        active: Arc::new(Semaphore::new(4)),
+        admission: Arc::new(Semaphore::new(20)),
+    };
+    tokio::runtime::Runtime::new().unwrap().block_on(async {
+        #[derive(PartialEq)]
+        enum Outcome {
+            PrefetchTimeout,
+            Resume,
+            InactiveTimeout,
+            Cancel,
+        }
+        use Outcome::*;
+        let stall_timeout = Duration::from_millis(100);
+        for outcome in [PrefetchTimeout, Resume, InactiveTimeout, Cancel] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, "bytes=2-7".parse().unwrap());
+            if outcome == PrefetchTimeout {
+                headers.insert(PREFETCH_HEADER, "1".parse().unwrap());
+            }
+            let response = response(
+                endpoint.clone(),
+                1,
+                Method::GET,
+                headers,
+                endpoint.admission.clone().acquire_owned().await.unwrap(),
+                endpoint.active.clone().acquire_owned().await.unwrap(),
+                stall_timeout,
+            )
+            .await
+            .unwrap();
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+            let mut body = response.into_body().into_data_stream();
+            let result = tokio::time::timeout(stall_timeout * 2, body.next()).await;
+            if outcome == PrefetchTimeout {
+                assert_eq!(result.unwrap().unwrap().unwrap_err().to_string(), "Download stalled");
+            } else {
+                assert!(result.is_err(), "active playback stopped waiting: {result:?}");
+                match outcome {
+                    Resume => tg.mock_file_update(
+                        json!({"id":1,"size":8,"local":{"path":path,"is_downloading_completed":true}}),
+                    ),
+                    InactiveTimeout => tg.mock_file_update(json!({"id":1,"size":8,"local":{}})),
+                    Cancel => endpoint.cancel.cancel(),
+                    PrefetchTimeout => unreachable!(),
+                }
+                let result = tokio::time::timeout(Duration::from_secs(2), body.next())
+                    .await.unwrap().unwrap();
+                match outcome {
+                    Resume => assert_eq!(result.unwrap().as_ref(), b"234567"),
+                    InactiveTimeout => assert_eq!(result.unwrap_err().to_string(), "Download stalled"),
+                    Cancel => assert_eq!(result.unwrap_err().to_string(), "Transfer cancelled"),
+                    PrefetchTimeout => unreachable!(),
+                }
+            }
+            drop(body);
+            assert_eq!(endpoint.active.available_permits(), 4);
+            assert_eq!(endpoint.admission.available_permits(), 20);
+        }
     });
 }
 

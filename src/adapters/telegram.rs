@@ -566,6 +566,7 @@ impl Drop for CancelCacheDownload<'_> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct DownloadState {
     pub path: Option<String>,
+    pub active: bool,
     pub complete: bool,
     pub offset: u64,
     pub available_until: u64,
@@ -587,6 +588,7 @@ fn record_download_state(downloads: &Downloads, value: &Value) -> Option<Telegra
     if let Some(entry) = downloads.get(&file.id) {
         let state = DownloadState {
             path: Some(&local.path).filter(|path| !path.is_empty()).cloned(),
+            active: local.is_downloading_active,
             complete: local.is_downloading_completed,
             offset: local.download_offset,
             available_until: local

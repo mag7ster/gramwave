@@ -20,6 +20,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) const PREFETCH_HEADER: &str = "x-gramwave-prefetch";
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Server {
     cancel: CancellationToken,
@@ -117,7 +118,17 @@ async fn respond(
         _ = endpoint.cancel.cancelled() => return status_response(StatusCode::SERVICE_UNAVAILABLE),
         permit = endpoint.active.clone().acquire_owned() => match permit { Ok(p) => p, Err(_) => return status_response(StatusCode::SERVICE_UNAVAILABLE) },
     };
-    match response(endpoint, id, method, headers, admission, active).await {
+    match response(
+        endpoint,
+        id,
+        method,
+        headers,
+        admission,
+        active,
+        STALL_TIMEOUT,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(_) => status_response(StatusCode::BAD_GATEWAY),
     }
@@ -129,6 +140,7 @@ async fn response(
     headers: HeaderMap,
     admission: OwnedSemaphorePermit,
     active: OwnedSemaphorePermit,
+    stall_timeout: Duration,
 ) -> Result<Response, String> {
     let info = endpoint
         .tg
@@ -183,11 +195,14 @@ async fn response(
         file: None,
         confirmed: None,
     };
-    let stream = futures_util::stream::try_unfold(transfer, |mut transfer| async move {
+    let stream = futures_util::stream::try_unfold(transfer, move |mut transfer| async move {
         if transfer.position > transfer.end {
             return Ok::<_, io::Error>(None);
         }
-        let bytes = transfer.next().await.map_err(io::Error::other)?;
+        let bytes = transfer
+            .next(stall_timeout)
+            .await
+            .map_err(io::Error::other)?;
         Ok(Some((Bytes::from(bytes), transfer)))
     });
     Ok(builder.body(Body::from_stream(stream)).unwrap())
@@ -206,40 +221,60 @@ struct Transfer {
 }
 
 impl Transfer {
-    async fn next(&mut self) -> Result<Vec<u8>, String> {
+    async fn next(&mut self, stall_timeout: Duration) -> Result<Vec<u8>, String> {
         let cancel = self.endpoint.cancel.clone();
         let bytes = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("Transfer cancelled".into()),
-            result = tokio::time::timeout(Duration::from_secs(30), self.read()) => result.map_err(|_| "Download stalled".to_owned())??,
+            result = self.read_with_timeout(stall_timeout) => result?,
         };
         self.position += bytes.len() as u64;
         Ok(bytes)
     }
+
+    async fn read_with_timeout(&mut self, stall_timeout: Duration) -> Result<Vec<u8>, String> {
+        let deadline = tokio::time::Instant::now() + stall_timeout;
+        if self.lease.is_none() {
+            let lease = tokio::time::timeout_at(
+                deadline,
+                self.endpoint.tg.begin_stream_download(
+                    self.id,
+                    self.position,
+                    if self.speculative {
+                        self.end - self.position + 1
+                    } else {
+                        0
+                    },
+                    &self.endpoint.cancel,
+                ),
+            )
+            .await
+            .map_err(|_| "Download stalled".to_owned())?
+            .map_err(|e| e.to_string())?;
+            self.lease = Some(lease);
+        }
+        if self.speculative {
+            return tokio::time::timeout_at(deadline, self.read())
+                .await
+                .map_err(|_| "Download stalled".to_owned())?;
+        }
+        let state = self.lease.as_ref().unwrap().state.clone();
+        tokio::select! {
+            biased;
+            result = self.read() => result,
+            error = wait_for_stall(state, stall_timeout) => Err(error.into()),
+        }
+    }
+
     async fn read(&mut self) -> Result<Vec<u8>, String> {
         let Self {
             ref endpoint,
             id,
             position,
             end,
-            speculative,
             ..
         } = *self;
-        let lease = match &mut self.lease {
-            Some(lease) => lease,
-            slot @ None => slot.insert(
-                endpoint
-                    .tg
-                    .begin_stream_download(
-                        id,
-                        position,
-                        if speculative { end - position + 1 } else { 0 },
-                        &endpoint.cancel,
-                    )
-                    .await
-                    .map_err(|e| e.to_string())?,
-            ),
-        };
+        let lease = self.lease.as_mut().unwrap();
         let mut refresh_path = true;
         let mut check = tokio::time::interval(Duration::from_millis(100));
         check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -301,6 +336,20 @@ impl Transfer {
             }
         }
     }
+}
+
+async fn wait_for_stall(
+    mut state: tokio::sync::watch::Receiver<DownloadState>,
+    stall_timeout: Duration,
+) -> &'static str {
+    while state.wait_for(|state| !state.active).await.is_ok() {
+        match tokio::time::timeout(stall_timeout, state.wait_for(|state| state.active)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => break,
+            Err(_) => return "Download stalled",
+        }
+    }
+    "Download closed"
 }
 
 async fn read_chunk(

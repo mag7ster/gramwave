@@ -119,10 +119,12 @@ HTTP uses axum on 127.0.0.1 with a random port and a getrandom token. GET and HE
 support single byte ranges via http-range-header. Unsatisfiable ranges return 416;
 multiple ranges are ignored with a full 200 response. HEAD never downloads a body.
 Four transfers may be active with sixteen additional admitted requests. Permits
-live with response bodies. Partial-file reads observe cancellation and a 30-second
-no-progress timeout. Each body keeps its file open until TDLib changes the path.
-Latest-state subscriptions to TDLib file updates cover the known contiguous
-downloaded range. A prefix query checks other offsets and backs up waits for
+live with response bodies. Partial-file reads observe cancellation. Playback
+waits while TDLib reports an active download and times out after 30 seconds
+without progress while the download is inactive. Speculative reads retain a
+30-second no-progress timeout. Each body keeps its file open until TDLib changes
+the path. Latest-state subscriptions to TDLib file updates cover the known
+contiguous downloaded range. A prefix query checks other offsets and backs up waits for
 missing data. Download leases coordinate streaming and offline consumers. Release
 cancels the TDLib transfer only when its last consumer disappears.
 

@@ -238,6 +238,7 @@ pub(super) struct FileReply {
 #[serde(default)]
 pub(super) struct LocalFile {
     pub path: String,
+    pub is_downloading_active: bool,
     pub is_downloading_completed: bool,
     pub downloaded_size: u64,
     pub download_offset: u64,
