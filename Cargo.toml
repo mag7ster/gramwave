@@ -33,7 +33,7 @@ http-range-header = "0.4"
 hyper = { version = "1", features = ["client", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
-rodio = { version = "0.22.2", default-features = false, features = ["playback"], optional = true }
+rodio = { version = "0.23.0", default-features = false, features = ["playback"], optional = true }
 rtrb = { version = "0.3", optional = true }
 rubato = { version = "5.1", default-features = false, optional = true }
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "flac", "id3v2", "isomp4", "mkv", "mpa", "ogg", "pcm", "vorbis", "wav"], optional = true }

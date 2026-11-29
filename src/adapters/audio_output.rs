@@ -5,8 +5,7 @@ use gramwave_application::{
     ports::{PlaybackEvent, PlayerBackend, PlayerCommand, PlayerSnapshot, QueuedPlayback},
     tasks::RequestId,
 };
-use rodio::DeviceSinkBuilder;
-use rodio::{Source, mixer::Mixer};
+use rodio::{CpalErrorKind, DeviceSinkBuilder, Source, mixer::Mixer};
 use std::{
     fs::File,
     num::{NonZeroU16, NonZeroU32},
@@ -47,10 +46,16 @@ enum Message {
 impl Player {
     pub(crate) fn new(wake: Waker, runtime: Handle) -> Result<Self, String> {
         Self::start(wake, runtime, |messages| {
+            // CPAL can report the same poll error until the sink is dropped.
+            let mut report = Some(messages);
             let mut output = DeviceSinkBuilder::from_default_device()
                 .map_err(|e| e.to_string())?
                 .with_error_callback(move |error| {
-                    let _ = messages.send(Message::OutputError(error.to_string()));
+                    if error.kind() != CpalErrorKind::Xrun
+                        && let Some(messages) = report.take()
+                    {
+                        let _ = messages.send(Message::OutputError(error.to_string()));
+                    }
                 })
                 .open_sink_or_fallback()
                 .map_err(|e| e.to_string())?;
@@ -69,13 +74,15 @@ impl Player {
         mixer: Mixer,
         format: OutputFormat,
     ) -> Result<Self, String> {
-        Self::start(Waker::default(), runtime, move |_| Ok((mixer, format, ())))
+        Self::start(Waker::default(), runtime, move |_| {
+            Ok((mixer.clone(), format, ()))
+        })
     }
 
     fn start<T: 'static>(
         wake: Waker,
         runtime: Handle,
-        output: impl FnOnce(mpsc::Sender<Message>) -> Result<(Mixer, OutputFormat, T), String>
+        mut open: impl FnMut(mpsc::Sender<Message>) -> Result<(Mixer, OutputFormat, T), String>
         + Send
         + 'static,
     ) -> Result<Self, String> {
@@ -92,7 +99,7 @@ impl Player {
         let worker = thread::Builder::new()
             .name("gramwave-audio".into())
             .spawn(move || {
-                let (mixer, format, _output) = match output(worker_messages.clone()) {
+                let (mixer, format, sink) = match open(worker_messages.clone()) {
                     Ok(output) => output,
                     Err(error) => {
                         let _ = ready.send(Err(error));
@@ -108,7 +115,7 @@ impl Player {
                         playback_generation,
                         playback_next_epoch,
                     )
-                    .run(input, notify, values, wake);
+                    .run(input, notify, values, wake, sink, open);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -256,6 +263,8 @@ struct Progress {
 }
 
 struct Controls {
+    generation: Arc<AtomicU64>,
+    next_epoch: Arc<AtomicU64>,
     paused: AtomicBool,
     volume: AtomicU32,
     promote: AtomicU64,
@@ -280,8 +289,6 @@ struct Output {
     current: Option<OutputTrack>,
     next: Option<OutputTrack>,
     format: OutputFormat,
-    generation: Arc<AtomicU64>,
-    next_epoch: Arc<AtomicU64>,
     controls: Arc<Controls>,
     remaining: u16,
     play_frame: bool,
@@ -289,8 +296,8 @@ struct Output {
 
 impl Output {
     fn begin_frame(&mut self) -> bool {
-        let generation = self.generation.load(Relaxed);
-        let epoch = self.next_epoch.load(Relaxed);
+        let generation = self.controls.generation.load(Relaxed);
+        let epoch = self.controls.next_epoch.load(Relaxed);
         let promote = self
             .controls
             .promote
@@ -404,25 +411,14 @@ impl Owner {
         generation: Arc<AtomicU64>,
         next_epoch: Arc<AtomicU64>,
     ) -> Self {
-        let (output, incoming) = rtrb::RingBuffer::new(4);
-        let (retire, retired) = rtrb::RingBuffer::new(8);
         let controls = Arc::new(Controls {
+            generation,
+            next_epoch,
             paused: AtomicBool::new(false),
             volume: AtomicU32::new(1f32.to_bits()),
             promote: AtomicU64::new(0),
         });
-        mixer.add(Output {
-            incoming,
-            retired: retire,
-            current: None,
-            next: None,
-            format,
-            generation,
-            next_epoch,
-            controls: controls.clone(),
-            remaining: 0,
-            play_frame: false,
-        });
+        let (output, retired) = Self::connect_output(mixer, format, &controls);
         Self {
             output,
             retired,
@@ -444,6 +440,26 @@ impl Owner {
                 ..Default::default()
             },
         }
+    }
+
+    fn connect_output(
+        mixer: Mixer,
+        format: OutputFormat,
+        controls: &Arc<Controls>,
+    ) -> (rtrb::Producer<OutputTrack>, rtrb::Consumer<OutputTrack>) {
+        let (output, incoming) = rtrb::RingBuffer::new(4);
+        let (retire, retired) = rtrb::RingBuffer::new(8);
+        mixer.add(Output {
+            incoming,
+            retired: retire,
+            current: None,
+            next: None,
+            format,
+            controls: controls.clone(),
+            remaining: 0,
+            play_frame: false,
+        });
+        (output, retired)
     }
 
     fn start(
@@ -518,13 +534,7 @@ impl Owner {
         match message {
             Message::Shutdown => return false,
             Message::Command(generation, next_epoch, command) => {
-                if generation != self.generation {
-                    events.clear();
-                    self.generation = generation;
-                    self.current_queued = None;
-                    self.promoting = None;
-                    self.controls.promote.store(0, Relaxed);
-                }
+                self.set_generation(generation, events);
                 match command {
                     PlayerCommand::Load { path, start_ms } => {
                         self.current.take();
@@ -654,6 +664,16 @@ impl Owner {
         true
     }
 
+    fn set_generation(&mut self, generation: u64, events: &mut Vec<PlaybackEvent>) {
+        if generation != self.generation {
+            events.clear();
+            self.generation = generation;
+            self.current_queued = None;
+            self.promoting = None;
+            self.controls.promote.store(0, Relaxed);
+        }
+    }
+
     fn fail(&mut self, error: String, events: &mut Vec<PlaybackEvent>) {
         self.current.take();
         self.current_queued = None;
@@ -768,13 +788,16 @@ impl Owner {
         );
     }
 
-    fn run(
+    fn run<T>(
         &mut self,
         input: mpsc::Receiver<Message>,
         notify: mpsc::Sender<(u64, PlaybackEvent)>,
         snapshot: Arc<Mutex<(u64, PlayerSnapshot, bool)>>,
         wake: Waker,
+        sink: T,
+        mut open: impl FnMut(mpsc::Sender<Message>) -> Result<(Mixer, OutputFormat, T), String>,
     ) {
+        let mut sink = Some(sink);
         loop {
             let first = if self.current.is_some() {
                 match input.recv_timeout(POLL) {
@@ -792,6 +815,27 @@ impl Owner {
             let commanded = first.is_some();
             self.reconcile_output(&mut events);
             for message in first.into_iter().chain(input.try_iter()) {
+                match &message {
+                    Message::OutputError(_) => drop(sink.take()),
+                    Message::Command(generation, _, PlayerCommand::Load { .. })
+                        if sink.is_none() =>
+                    {
+                        match open(self.messages.clone()) {
+                            Ok((mixer, format, output)) => {
+                                (self.output, self.retired) =
+                                    Self::connect_output(mixer, format, &self.controls);
+                                self.format = format;
+                                sink = Some(output);
+                            }
+                            Err(error) => {
+                                self.set_generation(*generation, &mut events);
+                                self.fail(error, &mut events);
+                                continue;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 if !self.apply(message, &mut events) {
                     return;
                 }

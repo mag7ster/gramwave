@@ -40,6 +40,66 @@ fn events_until(
 }
 
 #[test]
+fn output_error_closes_the_stream_and_play_can_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("voice.ogg");
+    std::fs::write(&path, include_bytes!("../audio_decode/fixtures/voice.ogg")).unwrap();
+    let tasks = Scheduler::new();
+    let (mixers, output) = mpsc::channel();
+    let initial_sink = Arc::new(());
+    let mut sink = Some(initial_sink.clone());
+    let mut attempts = 0;
+    let player = Player::start(Waker::default(), tasks.handle(), move |_| {
+        attempts += 1;
+        if attempts == 2 {
+            return Err("device unavailable".into());
+        }
+        let format = if attempts == 1 {
+            (1.try_into().unwrap(), 48_000.try_into().unwrap())
+        } else {
+            (2.try_into().unwrap(), 44_100.try_into().unwrap())
+        };
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        mixers.send(source).unwrap();
+        Ok((mixer, format, sink.take().unwrap_or_default()))
+    })
+    .unwrap();
+    let mut initial_output = output.recv_timeout(Duration::from_secs(1)).unwrap();
+    let load = || {
+        player
+            .command(PlayerCommand::Load {
+                path: path.display().to_string(),
+                start_ms: 0,
+            })
+            .unwrap();
+    };
+    player.command(PlayerCommand::Volume(35.)).unwrap();
+    load();
+    events_until(&player, &mut initial_output, &PlaybackEvent::Loaded);
+    player
+        .messages
+        .send(Message::OutputError("stream failed".into()))
+        .unwrap();
+    events_until(
+        &player,
+        &mut initial_output,
+        &PlaybackEvent::Failed(AppError::Player("stream failed".into())),
+    );
+    assert_eq!(Arc::strong_count(&initial_sink), 1);
+
+    load();
+    events_until(
+        &player,
+        &mut initial_output,
+        &PlaybackEvent::Failed(AppError::Player("device unavailable".into())),
+    );
+    load();
+    let mut reopened = output.recv_timeout(Duration::from_secs(1)).unwrap();
+    events_until(&player, &mut reopened, &PlaybackEvent::Finished);
+    assert_eq!(player.snapshot().volume, 35.);
+}
+
+#[test]
 fn opus_eof_uses_the_latest_preloaded_occurrence() {
     let dir = tempfile::tempdir().unwrap();
     let opus = dir.path().join("voice.ogg");
