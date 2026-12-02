@@ -28,6 +28,11 @@ if (!(Test-Path "$prefix/lib/tdjson_static.lib")) {
     $env:PATH = "$vcpkg/installed/x64-windows-static/tools/gperf;$env:PATH"
     gperf --version
 
+    New-Item -ItemType Directory -Force "$prefix/lib" | Out-Null
+    foreach ($library in @('libssl', 'libcrypto', 'zs')) {
+        Copy-Item "$vcpkg/installed/$triplet/lib/$library.lib" "$prefix/lib"
+    }
+
     $build = Join-Path $work 'build'
     $cmakeOptions = @(
         "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
@@ -37,22 +42,19 @@ if (!(Test-Path "$prefix/lib/tdjson_static.lib")) {
         '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded'
         '-DBUILD_TESTING=OFF'
         '-DTD_ENABLE_LTO=OFF'
+        '-DTD_ENABLE_MULTI_PROCESSOR_COMPILATION=ON'
         '-DTD_INSTALL_SHARED_LIBRARIES=OFF'
     )
     cmake -S "$work/td-$sourceCommit" -B $build -A $Architecture @cmakeOptions
     cmake --build $build --config Release --target tdjson_static --parallel 2
     $libraries = @(
-        'tdjson_static', 'tdjson_private', 'tdclient', 'tdcore', 'tdapi', 'tdmtproto',
-        'tdnet', 'tddb', 'tdactor', 'tdsqlite', 'tde2e', 'tdutils'
+        'tdjson_private', 'tdclient', 'tdcore', 'tdapi', 'tdmtproto', 'tdnet',
+        'tddb', 'tdactor', 'tdsqlite', 'tde2e', 'tdutils', 'tdjson_static'
     )
-    New-Item -ItemType Directory -Force "$prefix/lib" | Out-Null
     foreach ($library in $libraries) {
         $file = @(Get-ChildItem $build -Recurse -Filter "$library.lib")
         if ($file.Count -ne 1) { throw "Expected one $library.lib" }
         Copy-Item $file[0].FullName "$prefix/lib"
-    }
-    foreach ($library in @('libssl', 'libcrypto', 'zlib')) {
-        Copy-Item "$vcpkg/installed/$triplet/lib/$library.lib" "$prefix/lib"
     }
 }
 "GRAMWAVE_TDLIB_DIR=$prefix" >> $env:GITHUB_ENV
