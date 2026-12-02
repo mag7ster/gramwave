@@ -354,10 +354,20 @@ impl OfflineStorage for FileStorage {
                 drop(destination);
                 use std::os::windows::ffi::OsStrExt;
                 use windows_sys::Win32::Storage::FileSystem::{
-                    MOVEFILE_WRITE_THROUGH, MoveFileExW,
+                    FILE_ATTRIBUTE_NORMAL, MOVEFILE_WRITE_THROUGH, MoveFileExW, SetFileAttributesW,
                 };
-                let from: Vec<_> = temp.path().as_os_str().encode_wide().chain([0]).collect();
-                let to: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+                let absolute = std::fs::canonicalize(temp.path()).map_err(storage)?;
+                let from: Vec<_> = absolute.as_os_str().encode_wide().chain([0]).collect();
+                let to: Vec<_> = absolute
+                    .with_extension("media")
+                    .as_os_str()
+                    .encode_wide()
+                    .chain([0])
+                    .collect();
+                // Clear the temporary attribute before committing the file.
+                if unsafe { SetFileAttributesW(from.as_ptr(), FILE_ATTRIBUTE_NORMAL) } == 0 {
+                    return Err(storage(std::io::Error::last_os_error()));
+                }
                 // Both paths are NUL-terminated and in the same directory.
                 if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
                     return Err(storage(std::io::Error::last_os_error()));
