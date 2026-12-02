@@ -56,6 +56,12 @@ jobs:
     with:
       ref: ${{ needs.source.outputs.commit }}
 
+  ports:
+    needs: source
+    uses: ./.github/workflows/ports.yml
+    with:
+      ref: ${{ needs.source.outputs.commit }}
+
   homebrew:
     name: Homebrew (${{ matrix.arch }})
     needs: [source, ci]
@@ -123,18 +129,18 @@ jobs:
           compression-level: 0
 
   assemble:
-    needs: [source, homebrew]
+    needs: [source, homebrew, ports]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       artifact: ${{ steps.artifact.outputs.artifact-id }}
     env:
-      WORK: ${{ runner.temp }}/gramwave-release
       TAG: ${{ needs.source.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - run: echo "WORK=$RUNNER_TEMP/gramwave-release" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: homebrew-*
