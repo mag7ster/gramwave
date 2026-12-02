@@ -61,8 +61,13 @@ def check_candidate(ref):
 
 
 def emit_source(tag, commit):
-    tap_base = output("git", "ls-remote", "--exit-code", f"https://github.com/{TAP}.git",
-                      "refs/heads/main").split()[0]
+    tap_base = os.environ.get("CHECK_TAP_COMMIT")
+    if tap_base:
+        if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or not re.fullmatch(r"[a-f0-9]{40}", tap_base):
+            raise SystemExit("A tap override requires a manual run and a full commit SHA")
+    else:
+        tap_base = output("git", "ls-remote", "--exit-code", f"https://github.com/{TAP}.git",
+                          "refs/heads/main").split()[0]
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as target:
         print(f"tag={tag}\ncommit={commit}\ntap={tap_base}", file=target)
 
@@ -93,6 +98,8 @@ def prepare(tag, work, tap, dist):
     work.mkdir(exist_ok=True)
     clone_tap(tap)
     if base := os.environ.get("TAP_BASE"):
+        if subprocess.run(["git", "-C", tap, "cat-file", "-e", f"{base}^{{commit}}"]).returncode:
+            tap_git(tap, "fetch", "origin", base)
         tap_git(tap, "checkout", "-B", "main", base)
     formula_path = tap / FORMULA
     formula = formula_path.read_text()
@@ -124,7 +131,7 @@ def prepare(tag, work, tap, dist):
 
     dependency = tap / "Formula/gramwave-tdlib.rb"
     tdlib = dependency.read_text()
-    if not re.search(r"^    sha256 .*, arm64_linux:", tdlib, re.M):
+    if not re.search(r"^    sha256[ \t]+(?:cellar:[^\n]+,[ \t]+)?arm64_linux:", tdlib, re.M):
         tdlib = re.sub(r"^  bottle do\n.*?^  end\n", "", tdlib, flags=re.M | re.S)
         tdlib, count = re.subn(r"^  revision ([0-9]+)$",
                               lambda match: f"  revision {int(match[1]) + 1}", tdlib, flags=re.M)
@@ -136,8 +143,8 @@ def prepare(tag, work, tap, dist):
 
 
 
-def merge_bottles(inputs, dist, windows=False):
-    arches = ("x86_64_linux", "arm64_linux")
+def merge_bottles(inputs, dist):
+    arches = ("x86_64_linux", "arm64_linux", "arm64_sequoia")
     sources = [inputs / f"homebrew-{arch}" for arch in arches]
     for source in sources:
         subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=source, check=True)
@@ -148,14 +155,17 @@ def merge_bottles(inputs, dist, windows=False):
         raise SystemExit("The Linux builds used different tap snapshots")
     (dist / "base").write_text(bases.pop())
     for name in ("gramwave", "gramwave-tdlib"):
-        paths = [source / "Formula" / f"{name}.rb" for source in sources]
+        targets = list(zip(arches, sources, strict=True))
+        if name == "gramwave-tdlib":
+            targets = [(arch, source) for arch, source in targets if arch.endswith("_linux")]
+        paths = [source / "Formula" / f"{name}.rb" for _, source in targets]
         if name == "gramwave-tdlib" and not any(path.exists() for path in paths):
             continue
         bodies = []
         rows = []
-        for arch, source, path in zip(arches, sources, paths, strict=True):
+        for (arch, source), path in zip(targets, paths, strict=True):
             formula = path.read_text()
-            pattern = rf"^    sha256 .*, {arch}: .*$"
+            pattern = rf"^    sha256[ \t]+(?:cellar:[^\n]+,[ \t]+)?{arch}:[ \t]+.*$"
             row = re.findall(pattern, formula, flags=re.M)
             if len(row) != 1:
                 raise SystemExit(f"Expected one {name} bottle for {arch}")
@@ -167,21 +177,20 @@ def merge_bottles(inputs, dist, windows=False):
             if len(assets) != 1:
                 raise SystemExit(f"Expected one {name} bottle asset for {arch}")
             shutil.copyfile(assets[0], dist / assets[0].name)
-        if bodies[0] != bodies[1]:
+        if any(body != bodies[0] for body in bodies[1:]):
             raise SystemExit(f"Cannot merge different {name} formulae")
         (dist / "Formula" / f"{name}.rb").write_text(
             bodies[0].replace("    BOTTLE_CHECKSUM", "\n".join(rows))
         )
-    if windows:
-        for arch in ("x64", "arm64"):
-            exe = f"gramwave-windows-{arch}.exe"
-            shutil.copyfile(inputs / f"windows-{arch}" / exe, dist / exe)
+    for arch in ("x64", "arm64"):
+        exe = f"gramwave-windows-{arch}.exe"
+        shutil.copyfile(inputs / f"windows-{arch}" / exe, dist / exe)
     write_checksums(dist)
 
 
 def write_checksums(dist):
     files = sorted(path for path in dist.iterdir()
-                   if path.name.endswith((".bottle.tar.gz", ".dmg", ".exe")))
+                   if path.name.endswith((".bottle.tar.gz", ".exe")))
     with (dist / "SHA256SUMS").open("w") as sums:
         for path in files:
             print(f"{digest(path)}  {path.name}", file=sums)
@@ -203,16 +212,20 @@ def stage(tag, tap, dist):
     commit_formulae(tap, tag)
 
 
-def release(tag, dist):
+def release(tag, dist, *, promote):
     files = sorted(dist.glob("*.bottle.tar.gz")) + sorted(dist.glob("*.exe")) + [dist / "SHA256SUMS"]
     result = output("gh", "api", "--paginate", f"repos/{SOURCE}/releases?per_page=100",
                     "--jq", f'.[] | select(.tag_name == "{tag}")')
     if not result:
+        if promote:
+            raise SystemExit(f"GitHub pre-release {tag} does not exist")
         run("gh", "release", "create", tag, "--repo", SOURCE, "--verify-tag",
-            "--draft", "--generate-notes", "--title", f"Gramwave {tag[1:]}")
+            "--draft", "--prerelease", "--generate-notes", "--title", f"Gramwave {tag[1:]}")
         result = output("gh", "api", f"repos/{SOURCE}/releases/tags/{tag}")
 
     existing = json.loads(result)
+    if promote and existing["draft"]:
+        raise SystemExit(f"GitHub pre-release {tag} has not been published")
     assets = {asset["name"]: asset for asset in existing["assets"]}
     for path in files:
         asset = assets.get(path.name)
@@ -226,15 +239,17 @@ def release(tag, dist):
             run("gh", "api", "--method", "DELETE", f"repos/{SOURCE}/releases/assets/{asset['id']}")
         run("gh", "release", "upload", tag, str(path), "--repo", SOURCE)
     if existing["draft"]:
-        run("gh", "release", "edit", tag, "--draft=false", "--repo", SOURCE)
+        run("gh", "release", "edit", tag, "--draft=false", "--prerelease", "--latest=false", "--repo", SOURCE)
     for path in files:
         run("curl", "--fail", "--silent", "--show-error", "--location", "--head",
             "--retry", "3", "--output", os.devnull,
             f"{SOURCE_URL}/releases/download/{tag}/{path.name}")
+    if promote and existing["prerelease"]:
+        run("gh", "release", "edit", tag, "--prerelease=false", "--latest", "--repo", SOURCE)
 
 
 def main():
-    command, tag, *options = sys.argv[1:]
+    command, tag = sys.argv[1:]
     if command == "candidate":
         check_candidate(tag)
         return
@@ -246,13 +261,13 @@ def main():
     work = Path(os.environ["WORK"])
     tap, dist = work / "tap", work / "dist"
     if command == "merge":
-        merge_bottles(work / "inputs", dist, windows=options == ["windows"])
+        merge_bottles(work / "inputs", dist)
     elif command == "prepare":
         prepare(tag, work, tap, dist)
     elif command == "stage":
         stage(tag, tap, dist)
-    elif command == "release":
-        release(tag, dist)
+    elif command in ("prerelease", "promote"):
+        release(tag, dist, promote=command == "promote")
     else:
         raise SystemExit(f"Unknown release step {command!r}")
 
