@@ -136,7 +136,7 @@ def prepare(tag, work, tap, dist):
 
 
 
-def merge_bottles(inputs, dist):
+def merge_bottles(inputs, dist, windows=False):
     arches = ("x86_64_linux", "arm64_linux")
     sources = [inputs / f"homebrew-{arch}" for arch in arches]
     for source in sources:
@@ -172,6 +172,10 @@ def merge_bottles(inputs, dist):
         (dist / "Formula" / f"{name}.rb").write_text(
             bodies[0].replace("    BOTTLE_CHECKSUM", "\n".join(rows))
         )
+    if windows:
+        for arch in ("x64", "arm64"):
+            exe = f"gramwave-windows-{arch}.exe"
+            shutil.copyfile(inputs / f"windows-{arch}" / exe, dist / exe)
     write_checksums(dist)
 
 
@@ -200,12 +204,12 @@ def stage(tag, tap, dist):
 
 
 def release(tag, dist):
-    files = sorted(dist.glob("*.bottle.tar.gz")) + [dist / "SHA256SUMS"]
+    files = sorted(dist.glob("*.bottle.tar.gz")) + sorted(dist.glob("*.exe")) + [dist / "SHA256SUMS"]
     result = output("gh", "api", "--paginate", f"repos/{SOURCE}/releases?per_page=100",
                     "--jq", f'.[] | select(.tag_name == "{tag}")')
     if not result:
         run("gh", "release", "create", tag, "--repo", SOURCE, "--verify-tag",
-            "--generate-notes", "--title", f"Gramwave {tag[1:]}", *map(str, files))
+            "--draft", "--generate-notes", "--title", f"Gramwave {tag[1:]}")
         result = output("gh", "api", f"repos/{SOURCE}/releases/tags/{tag}")
 
     existing = json.loads(result)
@@ -230,7 +234,7 @@ def release(tag, dist):
 
 
 def main():
-    command, tag = sys.argv[1:]
+    command, tag, *options = sys.argv[1:]
     if command == "candidate":
         check_candidate(tag)
         return
@@ -242,7 +246,7 @@ def main():
     work = Path(os.environ["WORK"])
     tap, dist = work / "tap", work / "dist"
     if command == "merge":
-        merge_bottles(work / "inputs", dist)
+        merge_bottles(work / "inputs", dist, windows=options == ["windows"])
     elif command == "prepare":
         prepare(tag, work, tap, dist)
     elif command == "stage":

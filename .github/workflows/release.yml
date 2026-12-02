@@ -128,8 +128,16 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  windows:
+    needs: [source, ports]
+    uses: ./.github/workflows/windows-release.yml
+    with:
+      ref: ${{ needs.source.outputs.commit }}
+      tag: ${{ needs.source.outputs.tag }}
+      publish: ${{ github.event_name == 'push' }}
+
   assemble:
-    needs: [source, homebrew, ports]
+    needs: [source, homebrew, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -143,9 +151,9 @@ jobs:
       - run: echo "WORK=$RUNNER_TEMP/gramwave-release" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: homebrew-*
+          pattern: '{homebrew-*,windows-*}'
           path: ${{ env.WORK }}/inputs
-      - run: python3 scripts/homebrew-release.py merge "$TAG"
+      - run: python3 scripts/homebrew-release.py merge "$TAG" windows
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: artifact
         with:
