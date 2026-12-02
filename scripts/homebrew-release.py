@@ -212,16 +212,21 @@ def stage(tag, tap, dist):
     commit_formulae(tap, tag)
 
 
+def find_release(tag):
+    # The authenticated listing includes drafts; lookup by tag serves published releases.
+    return output("gh", "api", "--paginate", f"repos/{SOURCE}/releases?per_page=100",
+                  "--jq", f'.[] | select(.tag_name == "{tag}")')
+
+
 def release(tag, dist, *, promote):
     files = sorted(dist.glob("*.bottle.tar.gz")) + sorted(dist.glob("*.exe")) + [dist / "SHA256SUMS"]
-    result = output("gh", "api", "--paginate", f"repos/{SOURCE}/releases?per_page=100",
-                    "--jq", f'.[] | select(.tag_name == "{tag}")')
+    result = find_release(tag)
     if not result:
         if promote:
             raise SystemExit(f"GitHub pre-release {tag} does not exist")
         run("gh", "release", "create", tag, "--repo", SOURCE, "--verify-tag",
             "--draft", "--prerelease", "--generate-notes", "--title", f"Gramwave {tag[1:]}")
-        result = output("gh", "api", f"repos/{SOURCE}/releases/tags/{tag}")
+        result = find_release(tag)
 
     existing = json.loads(result)
     if promote and existing["draft"]:
