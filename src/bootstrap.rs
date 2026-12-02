@@ -114,6 +114,12 @@ pub fn run() -> eframe::Result {
         }
         _ => return Ok(()),
     };
+    #[cfg(windows)]
+    if (!options.demo || options.desktop_integrations)
+        && let Err(error) = crate::adapters::windows_shell::register()
+    {
+        eprintln!("Windows app registration: {error}");
+    }
     let mut app = App::new(waker.clone())
         .map_err(|e| eframe::Error::AppCreation(Box::new(std::io::Error::other(e))))?;
     demo::configure(&mut app);
@@ -139,6 +145,12 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size(crate::launch::MIN_WINDOW_SIZE);
         #[cfg(target_os = "linux")]
         let viewport = viewport.with_app_id(app_id);
+        #[cfg(windows)]
+        let viewport = viewport.with_icon(egui::IconData {
+            rgba: crate::application::controller::tray_icon(64),
+            width: 64,
+            height: 64,
+        });
         #[cfg(any(
             all(target_os = "linux", feature = "vulkan"),
             all(windows, feature = "dx12")

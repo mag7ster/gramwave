@@ -82,6 +82,7 @@ fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4" }
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30.0", default-features = false, features = ["dx12"], optional = true }
+windows = { version = "0.62", features = ["Win32_Storage_EnhancedStorage", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]

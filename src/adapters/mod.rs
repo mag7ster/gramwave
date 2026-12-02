@@ -24,3 +24,5 @@ pub(crate) mod tray;
 pub(crate) mod tray;
 #[cfg(target_os = "linux")]
 pub(crate) mod window_activation;
+#[cfg(windows)]
+pub(crate) mod windows_shell;
