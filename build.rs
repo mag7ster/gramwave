@@ -70,7 +70,7 @@ fn telegram() {
             "tdutils",
             "libssl",
             "libcrypto",
-            "zlib",
+            "zs",
         ] {
             let path = lib.join(format!("{name}.lib"));
             assert!(path.is_file(), "TDLib library missing: {}", path.display());
