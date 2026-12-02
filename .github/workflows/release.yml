@@ -18,16 +18,17 @@ on:
         description: Optional full tap commit SHA for a packaging rehearsal
         type: string
         required: false
-      macos_only:
-        description: Check only the macOS Homebrew bottle
-        type: boolean
-        default: false
+      target:
+        description: Packages to rehearse
+        type: choice
+        options: [all, macos, windows]
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'push' && 'publish-release' || format('check-release-{0}-{1}', github.ref, inputs.macos_only) }}
+  group: ${{ github.event_name == 'push' && 'publish-release' || format('check-release-{0}-{1}', github.ref, inputs.target) }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
@@ -61,21 +62,21 @@ jobs:
           fi
 
   ci:
-    if: github.event_name == 'push' || !inputs.macos_only
+    if: github.event_name == 'push' || inputs.target == 'all'
     needs: source
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.source.outputs.commit }}
 
   ports:
-    if: github.event_name == 'push' || !inputs.macos_only
+    if: github.event_name == 'push' || inputs.target == 'all'
     needs: source
     uses: ./.github/workflows/ports.yml
     with:
       ref: ${{ needs.source.outputs.commit }}
 
   homebrew:
-    if: github.event_name == 'push' || !inputs.macos_only
+    if: github.event_name == 'push' || inputs.target == 'all'
     name: Homebrew (${{ matrix.arch }})
     needs: source
     runs-on: ${{ matrix.runner }}
@@ -142,6 +143,7 @@ jobs:
           compression-level: 0
 
   homebrew-macos:
+    if: github.event_name == 'push' || inputs.target != 'windows'
     name: Homebrew (arm64_sequoia)
     needs: source
     runs-on: macos-15
@@ -188,12 +190,16 @@ jobs:
           compression-level: 0
 
   windows:
+    if: >-
+      ${{ !cancelled() && needs.source.result == 'success' &&
+      (needs.ports.result == 'success' || inputs.target == 'windows') }}
     needs: [source, ports]
     uses: ./.github/workflows/windows-release.yml
     with:
       ref: ${{ needs.source.outputs.commit }}
       tag: ${{ needs.source.outputs.tag }}
       publish: ${{ github.event_name == 'push' }}
+      verify: ${{ inputs.target == 'windows' }}
 
   assemble:
     needs: [source, ci, homebrew, homebrew-macos, windows]

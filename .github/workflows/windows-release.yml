@@ -12,6 +12,9 @@ on:
       publish:
         type: boolean
         default: false
+      verify:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,14 +40,29 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal
+      - run: rustup toolchain install stable --profile minimal --component clippy
       - run: rustup target add --toolchain stable ${{ matrix.target }}
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        id: tdlib-cache
         with:
           path: ${{ runner.temp }}/gramwave-tdlib
           key: tdlib-static-${{ matrix.runner }}-${{ matrix.target }}-${{ hashFiles('scripts/windows-tdlib.ps1') }}
       - shell: pwsh
         run: ./scripts/windows-tdlib.ps1 -Architecture ${{ matrix.arch }}
+      - if: steps.tdlib-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/gramwave-tdlib
+          key: ${{ steps.tdlib-cache.outputs.cache-primary-key }}
+      - if: inputs.verify
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_TEST_DEBUG: '0'
+        run: |
+          cargo +stable clippy --workspace --locked --target ${{ matrix.target }} --all-targets --no-default-features --features audio,webm-emoji,telegram,dx12 -- -D warnings
+          cargo +stable test --workspace --locked --target ${{ matrix.target }} --no-default-features --features audio,webm-emoji,telegram,dx12,native-tests -- --test-threads=1
       - shell: pwsh
         env:
           TAG: ${{ inputs.tag }}
