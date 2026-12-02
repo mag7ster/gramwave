@@ -73,5 +73,4 @@ jobs:
           "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
           scripts/windows-tdlib.ps1 -Architecture ${{ matrix.arch }}
       - run: cargo +stable clippy --workspace --locked --target ${{ matrix.target }} --all-targets --no-default-features --features ${{ matrix.features }} -- -D warnings
-      - run: cargo +stable test --workspace --locked --target ${{ matrix.target }} --no-default-features --features ${{ matrix.features }}
-      - run: cargo +stable test --locked --target ${{ matrix.target }} --no-default-features --features ${{ matrix.features }},native-tests --lib -- --test-threads=1
+      - run: cargo +stable test --workspace --locked --target ${{ matrix.target }} --no-default-features --features ${{ matrix.features }},native-tests -- --test-threads=1
