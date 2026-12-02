@@ -19,7 +19,7 @@ if (!$env:TELEGRAM_CONFIG) { throw 'Set TELEGRAM_CONFIG in release-build' }
 try {
     Set-Content -LiteralPath $env:GRAMWAVE_TELEGRAM_CONFIG -Value $env:TELEGRAM_CONFIG -Encoding ascii
     Remove-Item Env:TELEGRAM_CONFIG
-    magick -background none assets/gramwave.svg -define icon:auto-resize=256,128,64,48,32,16 "$work/gramwave.ico"
+    Copy-Item -LiteralPath assets/gramwave.ico -Destination "$work/gramwave.ico"
     '1 ICON "gramwave.ico"' | Set-Content "$work/gramwave.rc" -Encoding ascii
     Push-Location $work
     try {
