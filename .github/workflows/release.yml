@@ -14,6 +14,11 @@ on:
         type: string
         required: false
 
+      tap_commit:
+        description: Optional full tap commit SHA for a packaging rehearsal
+        type: string
+        required: false
+
 permissions:
   contents: read
 
@@ -40,6 +45,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
           CANDIDATE_COMMIT: ${{ inputs.commit }}
+          CHECK_TAP_COMMIT: ${{ inputs.tap_commit }}
         run: |
           if [[ -n "$CANDIDATE_COMMIT" && -z "$TAG" ]]; then
             python3 scripts/homebrew-release.py candidate "$CANDIDATE_COMMIT"
@@ -97,7 +103,7 @@ jobs:
       - name: Build bottles
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          TELEGRAM_CONFIG: ${{ secrets.TELEGRAM_CONFIG }}
+          TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
         shell: bash
         run: |
           set -u
@@ -128,6 +134,52 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  homebrew-macos:
+    name: Homebrew (arm64_sequoia)
+    needs: [source, ports]
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
+    env:
+      TAG: ${{ needs.source.outputs.tag }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: |
+          echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
+          echo "DIST=$RUNNER_TEMP/homebrew-release/dist" >> "$GITHUB_ENV"
+      - name: Prepare formula
+        env:
+          TAP_BASE: ${{ needs.source.outputs.tap }}
+          CANDIDATE_COMMIT: ${{ inputs.commit }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+        run: python3 scripts/homebrew-release.py prepare "$TAG"
+      - name: Build bottle
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
+        run: |
+          if [[ "$DRY_RUN" == true ]]; then
+            TELEGRAM_CONFIG=$(printf '1\n%032d' 0)
+          fi
+          : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
+          printf '%s\n' "$TELEGRAM_CONFIG" |
+            bash "$WORK/homebrew-bottle.sh" build "$TAG" arm64_sequoia
+      - name: Verify the poured bottle
+        run: bash "$WORK/homebrew-bottle.sh" verify "$TAG" arm64_sequoia
+      - name: Record checksums
+        working-directory: ${{ env.DIST }}
+        run: shasum -a 256 -- *.bottle.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: homebrew-arm64_sequoia
+          path: ${{ env.DIST }}/
+          overwrite: true
+          if-no-files-found: error
+          compression-level: 0
+
   windows:
     needs: [source, ports]
     uses: ./.github/workflows/windows-release.yml
@@ -137,7 +189,7 @@ jobs:
       publish: ${{ github.event_name == 'push' }}
 
   assemble:
-    needs: [source, homebrew, windows]
+    needs: [source, homebrew, homebrew-macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -153,7 +205,7 @@ jobs:
         with:
           pattern: '{homebrew-*,windows-*}'
           path: ${{ env.WORK }}/inputs
-      - run: python3 scripts/homebrew-release.py merge "$TAG" windows
+      - run: python3 scripts/homebrew-release.py merge "$TAG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: artifact
         with:

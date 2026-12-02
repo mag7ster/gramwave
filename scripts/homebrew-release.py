@@ -61,8 +61,13 @@ def check_candidate(ref):
 
 
 def emit_source(tag, commit):
-    tap_base = output("git", "ls-remote", "--exit-code", f"https://github.com/{TAP}.git",
-                      "refs/heads/main").split()[0]
+    tap_base = os.environ.get("CHECK_TAP_COMMIT")
+    if tap_base:
+        if os.environ["GITHUB_EVENT_NAME"] != "workflow_dispatch" or not re.fullmatch(r"[a-f0-9]{40}", tap_base):
+            raise SystemExit("A tap override requires a manual run and a full commit SHA")
+    else:
+        tap_base = output("git", "ls-remote", "--exit-code", f"https://github.com/{TAP}.git",
+                          "refs/heads/main").split()[0]
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as target:
         print(f"tag={tag}\ncommit={commit}\ntap={tap_base}", file=target)
 
@@ -93,6 +98,8 @@ def prepare(tag, work, tap, dist):
     work.mkdir(exist_ok=True)
     clone_tap(tap)
     if base := os.environ.get("TAP_BASE"):
+        if subprocess.run(["git", "-C", tap, "cat-file", "-e", f"{base}^{{commit}}"]).returncode:
+            tap_git(tap, "fetch", "origin", base)
         tap_git(tap, "checkout", "-B", "main", base)
     formula_path = tap / FORMULA
     formula = formula_path.read_text()
@@ -136,8 +143,8 @@ def prepare(tag, work, tap, dist):
 
 
 
-def merge_bottles(inputs, dist, windows=False):
-    arches = ("x86_64_linux", "arm64_linux")
+def merge_bottles(inputs, dist):
+    arches = ("x86_64_linux", "arm64_linux", "arm64_sequoia")
     sources = [inputs / f"homebrew-{arch}" for arch in arches]
     for source in sources:
         subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=source, check=True)
@@ -148,12 +155,15 @@ def merge_bottles(inputs, dist, windows=False):
         raise SystemExit("The Linux builds used different tap snapshots")
     (dist / "base").write_text(bases.pop())
     for name in ("gramwave", "gramwave-tdlib"):
-        paths = [source / "Formula" / f"{name}.rb" for source in sources]
+        targets = list(zip(arches, sources, strict=True))
+        if name == "gramwave-tdlib":
+            targets = [(arch, source) for arch, source in targets if arch.endswith("_linux")]
+        paths = [source / "Formula" / f"{name}.rb" for _, source in targets]
         if name == "gramwave-tdlib" and not any(path.exists() for path in paths):
             continue
         bodies = []
         rows = []
-        for arch, source, path in zip(arches, sources, paths, strict=True):
+        for (arch, source), path in zip(targets, paths, strict=True):
             formula = path.read_text()
             pattern = rf"^    sha256 .*, {arch}: .*$"
             row = re.findall(pattern, formula, flags=re.M)
@@ -167,21 +177,20 @@ def merge_bottles(inputs, dist, windows=False):
             if len(assets) != 1:
                 raise SystemExit(f"Expected one {name} bottle asset for {arch}")
             shutil.copyfile(assets[0], dist / assets[0].name)
-        if bodies[0] != bodies[1]:
+        if any(body != bodies[0] for body in bodies[1:]):
             raise SystemExit(f"Cannot merge different {name} formulae")
         (dist / "Formula" / f"{name}.rb").write_text(
             bodies[0].replace("    BOTTLE_CHECKSUM", "\n".join(rows))
         )
-    if windows:
-        for arch in ("x64", "arm64"):
-            exe = f"gramwave-windows-{arch}.exe"
-            shutil.copyfile(inputs / f"windows-{arch}" / exe, dist / exe)
+    for arch in ("x64", "arm64"):
+        exe = f"gramwave-windows-{arch}.exe"
+        shutil.copyfile(inputs / f"windows-{arch}" / exe, dist / exe)
     write_checksums(dist)
 
 
 def write_checksums(dist):
     files = sorted(path for path in dist.iterdir()
-                   if path.name.endswith((".bottle.tar.gz", ".dmg", ".exe")))
+                   if path.name.endswith((".bottle.tar.gz", ".exe")))
     with (dist / "SHA256SUMS").open("w") as sums:
         for path in files:
             print(f"{digest(path)}  {path.name}", file=sums)
@@ -234,7 +243,7 @@ def release(tag, dist):
 
 
 def main():
-    command, tag, *options = sys.argv[1:]
+    command, tag = sys.argv[1:]
     if command == "candidate":
         check_candidate(tag)
         return
@@ -246,7 +255,7 @@ def main():
     work = Path(os.environ["WORK"])
     tap, dist = work / "tap", work / "dist"
     if command == "merge":
-        merge_bottles(work / "inputs", dist, windows=options == ["windows"])
+        merge_bottles(work / "inputs", dist)
     elif command == "prepare":
         prepare(tag, work, tap, dist)
     elif command == "stage":

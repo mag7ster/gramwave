@@ -7,13 +7,27 @@ arch=$3
 case "$arch" in
   x86_64_linux) test "$(uname -m)" = x86_64 ;;
   arm64_linux) test "$(uname -m)" = aarch64 ;;
+  arm64_sequoia)
+    test "$(uname -m)" = arm64
+    test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+    ;;
   *) exit 2 ;;
 esac
 tap_name=mag7ster/gramwave
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_MAKE_JOBS=4
-test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
-git config --global --add safe.directory /work/tap/.git
-brew tap "$tap_name" file:///work/tap
+work=${WORK:-/work}
+dist=${DIST:-/dist}
+formulae=(gramwave-tdlib gramwave)
+if [[ "$arch" == arm64_sequoia ]]; then
+  formulae=(gramwave)
+  export MACOSX_DEPLOYMENT_TARGET=15.0
+else
+  test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
+fi
+git config --global --add safe.directory "$work/tap/.git"
+if ! brew tap | grep -Fx "$tap_name" > /dev/null; then
+  brew tap "$tap_name" "file://$work/tap"
+fi
 brew trust --tap "$tap_name"
 tap=$(brew --repository "$tap_name")
 
@@ -24,9 +38,9 @@ if [[ "$mode" == build ]]; then
   cat > "$config"
   umask 022
 
-  mkdir /dist/Formula
-  cd /dist
-  for name in gramwave-tdlib gramwave; do
+  mkdir "$dist/Formula"
+  cd "$dist"
+  for name in "${formulae[@]}"; do
     formula="$tap_name/$name"
     if grep -q '^  bottle do$' "$tap/Formula/$name.rb"; then
       brew install "$formula"
@@ -41,9 +55,13 @@ if [[ "$mode" == build ]]; then
       local_name=$(jq -er '.local_filename' <<< "$bottle")
       asset_name=$(jq -er '.filename' <<< "$bottle")
       hash=$(jq -er '.sha256' <<< "$bottle")
-      printf '%s  %s\n' "$hash" "$local_name" | sha256sum --check
+      if [[ "$arch" == arm64_sequoia ]]; then
+        printf '%s  %s\n' "$hash" "$local_name" | shasum -a 256 --check
+      else
+        printf '%s  %s\n' "$hash" "$local_name" | sha256sum --check
+      fi
       mv -- "$local_name" "$asset_name"
-      cp "$tap/Formula/$name.rb" /dist/Formula/
+      cp "$tap/Formula/$name.rb" "$dist/Formula/"
       rm -- "${metadata[0]}"
     fi
     brew test "$formula"
@@ -53,9 +71,23 @@ if [[ "$mode" == build ]]; then
 fi
 
 test "$mode" = verify
-for formula in /dist/Formula/*.rb; do
-  sed 's|^    root_url .*|    root_url "file:///dist"|' "$formula" > "$tap/Formula/${formula##*/}"
+for formula in "$dist"/Formula/*.rb; do
+  sed "s|^    root_url .*|    root_url \"file://$dist\"|" "$formula" > "$tap/Formula/${formula##*/}"
 done
+
+if [[ "$arch" == arm64_sequoia ]]; then
+  formula="$tap_name/gramwave"
+  brew uninstall --force "$formula"
+  brew install "$formula"
+  prefix=$(brew --prefix "$formula")
+  jq -e '.poured_from_bottle' "$prefix/INSTALL_RECEIPT.json"
+  brew linkage --test "$formula"
+  brew test "$formula"
+  executable="$prefix/libexec/Gramwave.app/Contents/MacOS/gramwave"
+  test "$(lipo -archs "$executable")" = arm64
+  test "$("$prefix/bin/gramwave" --version)" = "gramwave ${tag#v}"
+  exit
+fi
 
 cellar=$(brew --cellar)
 mkdir -p "$cellar"

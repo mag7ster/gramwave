@@ -1,6 +1,6 @@
 # Gramwave
 
-Gramwave is a read-only Telegram music player for Linux. Listen to audio from
+Gramwave is a read-only Telegram music player for Linux, Windows, and macOS. Listen to audio from
 channels, groups, private chats, and Saved Messages.
 
 https://github.com/user-attachments/assets/85dc199a-1325-4383-bdb4-9b5e1838e32b
@@ -19,7 +19,8 @@ https://github.com/user-attachments/assets/85dc199a-1325-4383-bdb4-9b5e1838e32b
 
 ## Install with Homebrew
 
-Prebuilt packages are available for Linux x86_64.
+Prebuilt packages are available for Linux x86_64 and ARM64, and for Apple
+Silicon Macs on macOS 15 or later.
 
 ```sh
 brew trust --tap mag7ster/gramwave
@@ -31,6 +32,13 @@ gramwave
 To update, run `brew update && brew upgrade mag7ster/gramwave/gramwave`.
 Packaging details are in the [Gramwave Homebrew tap](https://github.com/mag7ster/homebrew-gramwave).
 
+## Install on Windows
+
+Download `gramwave-windows-x64.exe` or `gramwave-windows-arm64.exe` from
+[GitHub Releases](https://github.com/mag7ster/gramwave/releases) and open it on
+Windows 11. SmartScreen may show a warning on first launch because the
+executables are unsigned.
+
 ## Connect Telegram
 
 Scan the QR code from **Settings → Devices → Link Desktop Device** in Telegram
@@ -41,7 +49,7 @@ Choose **Quit** in the tray menu or press **Ctrl+Shift+Q** to exit completely.
 
 ## Build and run
 
-Install a recent stable Rust toolchain and the ALSA development package.
+On Linux, install a recent stable Rust toolchain and the ALSA development package.
 Cargo downloads TDLib automatically. On Fedora, install the native dependencies
 with `dnf`.
 

@@ -94,7 +94,7 @@ TDLib thumbnail paths for repeat launches.
 Producers publish before waking the desktop shell. The main loop waits for
 events or the next deadline for playback position, search, retries or visible
 timed UI. On Linux the same waker interrupts the shell's wait in the tray.
-The `--headless` launch starts in that loop. `--daemon` runs the same binary in
+On Linux the `--headless` launch starts in that loop. `--daemon` runs the same binary in
 a separate session and checks that the child can answer control requests before
 returning. The local socket carries typed requests encoded as JSON. The CLI
 formats replies for the terminal or prints JSON when given `--json`.
@@ -191,8 +191,15 @@ of these variants.
 - With an installed TDLib 1.8.61, set `GRAMWAVE_TDLIB_DIR` to its installation
   prefix and run `cargo build --release --locked --no-default-features --features audio,webm-emoji,telegram,vulkan`.
 
-Source chat and message links use `gio` and a registered `tg://` handler such as
-Telegram Desktop. Transparent video emoji use webm-iterable for the container
+GitHub Actions uses `audio,webm-emoji,telegram` with Glow on macOS 15+.
+Windows 11 adds `dx12` and uses the native x64 or ARM64 MSVC target with a
+static CRT. Both use a pinned TDLib 1.8.61 prefix via `GRAMWAVE_TDLIB_DIR`.
+Release builds add `release-branding`. Linux resolves data under XDG data
+home. macOS uses the per-user Application Support directory and Windows
+uses Local AppData.
+
+Source chat and message links use the system's registered `tg://` handler,
+through `gio` on Linux, `open` on macOS, and ShellExecute on Windows. Transparent video emoji use webm-iterable for the container
 and rusty_vp9 for the colour stream and the alpha stream in BlockAdditional ID 1.
 They fall back to a thumbnail or the associated Unicode emoji on decode failure.
 The decoder checks VP9 dimensions before allocating planes, including hidden
@@ -296,6 +303,12 @@ restoration require manual verification before release.
 
 GitHub Actions runs formatting, Clippy, and workspace tests on branch pushes and
 pull requests. The default-feature job also runs the serial native test suite.
-Release tags reuse these checks before building and testing the Linux x86_64
-Homebrew bottle. See the [tap's release instructions](https://github.com/mag7ster/homebrew-gramwave#publish-a-release)
+The native workflow checks Linux ARM64, macOS Apple Silicon, and Windows
+x64 and ARM64, including a real call to the linked TDLib. Release rehearsals
+and tags reuse those checks before packaging. The Linux Homebrew jobs
+build and pour bottles in clean containers. The macOS 15 job builds a
+formula bottle and reinstalls it to check linkage and the bundled app.
+Windows jobs verify each standalone GUI executable's CPU type and DLL
+imports and run it without the build toolchain on PATH. The manual release
+workflow can rehearse a tag or a full commit SHA before publication. See the [tap's release instructions](https://github.com/mag7ster/homebrew-gramwave#publish-a-release)
 for setup and recovery.
