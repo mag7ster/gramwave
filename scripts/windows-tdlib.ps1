@@ -24,7 +24,9 @@ if (!(Test-Path "$prefix/lib/tdjson_static.lib")) {
     git -C $vcpkg fetch --depth 1 https://github.com/microsoft/vcpkg.git $vcpkgCommit
     git -C $vcpkg checkout --detach FETCH_HEAD
     & "$vcpkg/bootstrap-vcpkg.bat" -disableMetrics
-    & "$vcpkg/vcpkg.exe" install "openssl:$triplet" "zlib:$triplet" --disable-metrics
+    & "$vcpkg/vcpkg.exe" install "openssl:$triplet" "zlib:$triplet" 'gperf:x64-windows-static' --disable-metrics
+    $env:PATH = "$vcpkg/installed/x64-windows-static/tools/gperf;$env:PATH"
+    gperf --version
 
     $build = Join-Path $work 'build'
     $cmakeOptions = @(
