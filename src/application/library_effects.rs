@@ -3,7 +3,7 @@ use crate::{App, Event, RetryAction};
 use gramwave_application::{
     AppError,
     core::LibraryPatch,
-    library::{LibraryEffect, LibraryEvent, LibraryRetry},
+    library::{IndexMode, LibraryEffect, LibraryEvent, LibraryRetry},
     tasks::JobClass,
     workflow::AppEvent,
 };
@@ -166,8 +166,9 @@ impl App {
             LibraryEffect::Index {
                 operation,
                 playlist,
-                refresh,
+                mode,
             } => {
+                let refresh = mode != IndexMode::Page;
                 let request = operation.key();
                 let Some(tg) = self.tg.clone() else {
                     self.core_event(AppEvent::Library(LibraryEvent::Indexed {
@@ -176,7 +177,7 @@ impl App {
                     }));
                     return;
                 };
-                if refresh {
+                if mode == IndexMode::Refresh {
                     let tracks = crate::discovery::ready_playlist_tracks(&tg, &playlist);
                     if !tracks.is_empty() {
                         self.core_event(AppEvent::Library(LibraryEvent::Patch {
@@ -219,12 +220,34 @@ impl App {
                             });
                         }
                         let publish_patch = |patch| publish(LibraryEvent::Patch { request, patch });
-                        let result = if refresh {
-                            crate::discovery::refresh_library(&tg, playlist, &cancel, publish_patch)
+                        let result = match mode {
+                            IndexMode::Page => {
+                                crate::discovery::index_library(
+                                    &tg,
+                                    playlist,
+                                    &cancel,
+                                    publish_patch,
+                                )
                                 .await
-                        } else {
-                            crate::discovery::index_library(&tg, playlist, &cancel, publish_patch)
+                            }
+                            IndexMode::Refresh => {
+                                crate::discovery::refresh_library(
+                                    &tg,
+                                    playlist,
+                                    &cancel,
+                                    publish_patch,
+                                )
                                 .await
+                            }
+                            IndexMode::Reindex => {
+                                crate::discovery::reindex_library(
+                                    &tg,
+                                    playlist,
+                                    &cancel,
+                                    publish_patch,
+                                )
+                                .await
+                            }
                         };
                         Event::Application(AppEvent::Library(LibraryEvent::Indexed {
                             request,
@@ -244,6 +267,7 @@ impl App {
                 self.error_retry = Some(match retry {
                     LibraryRetry::Catalog => RetryAction::Catalog,
                     LibraryRetry::Chat(chat) => RetryAction::Chat(chat),
+                    LibraryRetry::Reindex(chat) => RetryAction::Reindex(chat),
                 });
             }
             LibraryEffect::ForgetArtwork(path) => {

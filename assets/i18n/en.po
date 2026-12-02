@@ -264,6 +264,10 @@ msgstr ""
 msgid "Find a chat"
 msgstr ""
 
+#: src/screens/playlist.rs:129
+msgid "Find old tracks"
+msgstr ""
+
 #: src/application/cache.rs:575
 msgid "GiB"
 msgstr ""
@@ -672,8 +676,16 @@ msgstr ""
 msgid "Saved offline"
 msgstr ""
 
+#: src/screens/playlist.rs:121
+msgid "Scans the chat history for tracks missing from Telegram search. This may take a long time."
+msgstr ""
+
 #: src/screens.rs:966
 msgid "Search this playlist"
+msgstr ""
+
+#: src/screens/playlist.rs:582
+msgid "Searching chat history…"
 msgstr ""
 
 #: src/screens.rs:355

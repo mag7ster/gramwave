@@ -694,6 +694,7 @@ fn privacy_safe(v: &Value) -> bool {
             | "getRemoteFile"
             | "deleteFile"
             | "getMessages"
+            | "getChatHistory"
             | "getChatSparseMessagePositions"
             | "searchChatMessages"
             | "searchChats"

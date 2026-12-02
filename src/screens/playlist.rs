@@ -9,7 +9,10 @@ use super::{
 use crate::application::commands::AppCommand;
 use crate::{App, design, tr};
 use design::{Icon, button};
-use eframe::egui;
+use eframe::egui::{
+    self,
+    containers::menu::{MenuButton, MenuConfig},
+};
 use gramwave_application::commands::PlaylistStart;
 use gramwave_domain::{PlaylistOrder, TrackId};
 
@@ -112,6 +115,60 @@ impl App {
             self.open_chat(selected);
             ui.close();
         }
+        let can_search = self.state.library().connected()
+            && self.state.view().playlists[selected]
+                .filters
+                .contains(&true)
+            && self.state.library().reindexing_chat() != Some(chat_id);
+        let hint = tr(
+            "Scans the chat history for tracks missing from Telegram search. This may take a long time.",
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            let info_size = 24.;
+            let highlight = ui.painter().add(egui::Shape::Noop);
+            let search = ui.add_enabled(
+                can_search,
+                full_menu_button(tr("Find old tracks"), ui.available_width() - info_size)
+                    .fill(egui::Color32::TRANSPARENT),
+            );
+            let palette = design::colors(ui);
+            let background = ui.painter().add(egui::Shape::Noop);
+            let info = ui.add(
+                egui::Button::image(Icon::Info.image(palette.muted, 16.).alt_text(&hint))
+                    .sense(egui::Sense::hover())
+                    .small()
+                    .frame(false)
+                    .min_size(egui::Vec2::splat(info_size)),
+            );
+            if search.hovered() || search.is_pointer_button_down_on() {
+                ui.painter().set(
+                    highlight,
+                    egui::Shape::rect_filled(search.rect.union(info.rect), 8., palette.selected),
+                );
+            }
+            if info.hovered() {
+                ui.painter().set(
+                    background,
+                    egui::Shape::circle_filled(info.rect.center(), info_size / 2., palette.raised),
+                );
+                egui::Tooltip::for_widget(&info).show(|ui| {
+                    ui.set_max_width(ui.spacing().tooltip_width);
+                    ui.label(&hint);
+                });
+            }
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::new("test-find-old-tracks"),
+                    (search.id, info.rect),
+                );
+            });
+            if search.clicked() {
+                self.reindex_chat(chat_id);
+                ui.close();
+            }
+        });
     }
 
     fn sort_playlist(&mut self, ui: &mut egui::Ui) {
@@ -353,10 +410,15 @@ impl App {
                         remove_downloads = button(ui, Icon::Trash, "Remove downloads");
                     }
                     self.sort_playlist(ui);
-                    ui.menu_button("…", |ui| {
-                        self.playlist_menu(ui, selected, chat_id, &url);
-                        self.playlist_pin_action(ui, chat_id);
-                    });
+                    MenuButton::new("…")
+                        .config(
+                            MenuConfig::new()
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                        )
+                        .ui(ui, |ui| {
+                            self.playlist_menu(ui, selected, chat_id, &url);
+                            self.playlist_pin_action(ui, chat_id);
+                        });
                 })
                 .response
                 .rect;
@@ -441,14 +503,11 @@ impl App {
                 tr("Filters")
             };
             let p = design::colors(ui);
-            egui::containers::menu::MenuButton::from_button(
+            MenuButton::from_button(
                 egui::Button::image(Icon::More.image(p.muted, 20.).alt_text(&label))
                     .min_size(egui::vec2(40., 40.)),
             )
-            .config(
-                egui::containers::menu::MenuConfig::new()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-            )
+            .config(MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
             .ui(ui, |ui| {
                 design::menu_rows(ui);
                 if compact {
@@ -534,7 +593,39 @@ impl App {
             ui.weak(notice);
         }
         let shuffle_loading = self.state.shuffle_start_loading(chat_id);
-        if shuffle_loading {
+        let mut reindexing = self.state.library().reindexing_chat() == Some(chat_id);
+        if reindexing {
+            let cancel = ui
+                .allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let cancel = ui.button(tr("Cancel"));
+                        focus_outline(ui, &cancel);
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.spinner();
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(tr("Searching chat history…")).weak(),
+                                )
+                                .truncate(),
+                            );
+                        });
+                        cancel
+                    },
+                )
+                .inner;
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(egui::Id::new("test-cancel-history-search"), cancel.id);
+            });
+            if cancel.clicked() {
+                self.library_command(
+                    gramwave_application::library::LibraryCommand::CancelReindex(chat_id),
+                );
+                reindexing = false;
+            }
+        } else if shuffle_loading {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.weak(tr("Loading music…"));
@@ -550,7 +641,7 @@ impl App {
         if !waiting {
             ui.data_mut(|data| data.remove::<(i64, f64)>(loading_id));
         }
-        if tracks.is_empty() && !shuffle_loading {
+        if tracks.is_empty() && !shuffle_loading && !reindexing {
             if !compact {
                 ui.add_space(24.);
             }

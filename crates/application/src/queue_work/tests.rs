@@ -749,7 +749,7 @@ fn playlist_browse_cancels_automatic_retry_when_the_pane_closes() {
         .find_map(|effect| match effect {
             Effect::Library(LibraryEffect::Index {
                 operation,
-                refresh: false,
+                mode: crate::library::IndexMode::Page,
                 ..
             }) => Some(operation.key()),
             _ => None,

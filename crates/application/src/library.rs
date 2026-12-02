@@ -26,6 +26,8 @@ pub enum LibraryCommand {
         chat: i64,
         refresh: bool,
     },
+    Reindex(i64),
+    CancelReindex(i64),
     RequestMedia {
         track: Track,
         now: Instant,
@@ -102,7 +104,7 @@ pub enum LibraryEffect {
     Index {
         operation: Operation,
         playlist: Playlist,
-        refresh: bool,
+        mode: IndexMode,
     },
     Failed {
         error: AppError,
@@ -111,9 +113,16 @@ pub enum LibraryEffect {
     ForgetArtwork(String),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexMode {
+    Page,
+    Refresh,
+    Reindex,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryRetry {
     Catalog,
     Chat(i64),
+    Reindex(i64),
 }
 #[derive(Default)]
 pub struct SearchState {
@@ -133,6 +142,7 @@ pub(crate) struct IndexOperation {
     pub operation: Operation,
     pub chat: i64,
     pub browse: Option<crate::page_browse::PlaylistKey>,
+    pub mode: IndexMode,
 }
 pub(crate) struct MediaOperation {
     pub operation: Operation,
@@ -181,6 +191,12 @@ impl LibraryCore {
     }
     pub fn catalog_running(&self) -> bool {
         self.catalog.is_some()
+    }
+    pub fn reindexing_chat(&self) -> Option<i64> {
+        self.index
+            .as_ref()
+            .filter(|index| index.mode == IndexMode::Reindex)
+            .map(|index| index.chat)
     }
     pub fn indexing_chat(&self) -> Option<i64> {
         self.index.as_ref().map(|index| index.chat)

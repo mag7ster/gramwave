@@ -1,8 +1,8 @@
 use crate::{
     core::{AppCore, CoreCommand, LibraryPatch},
     library::{
-        ChatCatalog, IndexOperation, LibraryCommand, LibraryCore, LibraryEffect, LibraryEvent,
-        LibraryRetry, MediaOperation, metadata_track,
+        ChatCatalog, IndexMode, IndexOperation, LibraryCommand, LibraryCore, LibraryEffect,
+        LibraryEvent, LibraryRetry, MediaOperation, metadata_track,
     },
     media::{MediaPlaylist, MediaTrack},
     model::{PersonalChat, Track},
@@ -21,17 +21,24 @@ impl AppCore {
     pub(crate) fn request_playlist_index(
         &mut self,
         chat: i64,
-        refresh: bool,
+        mode: IndexMode,
         effects: &mut Vec<Effect>,
     ) {
         if let Some(mut playlist) = self.state.playlists.iter().find(|p| p.id == chat).cloned()
             && self.library.connected()
-            && (refresh || playlist.has_more())
+            && match mode {
+                IndexMode::Page => playlist.has_more(),
+                IndexMode::Refresh => true,
+                IndexMode::Reindex => playlist.filters.contains(&true),
+            }
         {
             let operation = self.library.operation();
-            let browse =
-                self.playlist_browse_key(chat, gramwave_domain::PlaylistOrder::NewestFirst);
-            if browse.is_some() && !refresh {
+            let browse = (mode != IndexMode::Reindex)
+                .then(|| {
+                    self.playlist_browse_key(chat, gramwave_domain::PlaylistOrder::NewestFirst)
+                })
+                .flatten();
+            if browse.is_some() && mode == IndexMode::Page {
                 let kind = (0..3)
                     .filter(|&kind| playlist.filters[kind] && !playlist.done[kind])
                     .max_by_key(|&kind| (playlist.cursors[kind] == 0, playlist.cursors[kind]));
@@ -41,11 +48,12 @@ impl AppCore {
                 operation: operation.clone(),
                 chat,
                 browse,
+                mode,
             });
             effects.push(Effect::Library(LibraryEffect::Index {
                 operation,
                 playlist,
-                refresh,
+                mode,
             }));
         }
     }
@@ -111,7 +119,23 @@ impl AppCore {
                     self.handle(CoreCommand::Recover(chat));
                 }
                 self.open_shuffle(chat, &mut effects);
-                self.request_playlist_index(chat, refresh, &mut effects);
+                let mode = if refresh {
+                    IndexMode::Refresh
+                } else {
+                    IndexMode::Page
+                };
+                self.request_playlist_index(chat, mode, &mut effects);
+            }
+            LibraryCommand::Reindex(chat) => {
+                if self.library.reindexing_chat() != Some(chat) {
+                    self.library.cancel_index();
+                    self.request_playlist_index(chat, IndexMode::Reindex, &mut effects);
+                }
+            }
+            LibraryCommand::CancelReindex(chat) => {
+                if self.library.reindexing_chat() == Some(chat) {
+                    self.library.cancel_index();
+                }
             }
             LibraryCommand::RequestMedia { track, now } => {
                 let id = track.id();
@@ -332,6 +356,9 @@ impl AppCore {
                 }
                 let index = self.library.index.take().unwrap();
                 let browse = index.browse.or_else(|| {
+                    if index.mode == IndexMode::Reindex {
+                        return None;
+                    }
                     self.playlist_browse_key(
                         index.chat,
                         gramwave_domain::PlaylistOrder::NewestFirst,
@@ -346,7 +373,11 @@ impl AppCore {
                     Ok(()) => effects.push(Effect::Notice(crate::notice::Notice::MusicLoaded)),
                     Err(error) => effects.push(Effect::Library(LibraryEffect::Failed {
                         error,
-                        retry: LibraryRetry::Chat(chat),
+                        retry: if index.mode == IndexMode::Reindex {
+                            LibraryRetry::Reindex(chat)
+                        } else {
+                            LibraryRetry::Chat(chat)
+                        },
                     })),
                 }
             }
@@ -575,6 +606,86 @@ mod tests {
         })
         .unwrap()
     }
+    #[test]
+    fn explicit_reindex_replaces_head_refresh_and_retries_as_reindex() {
+        let mut core = core();
+        core.state.playlists[0].done[0] = true;
+        let head = index(&mut core);
+        let effects = core.library_command(LibraryCommand::Reindex(42));
+        let [
+            Effect::Library(LibraryEffect::Index {
+                operation,
+                mode: IndexMode::Reindex,
+                ..
+            }),
+        ] = effects.as_slice()
+        else {
+            panic!("Expected a full reindex");
+        };
+        let request = operation.key();
+        assert_ne!(head, request);
+        assert_eq!(core.library().reindexing_chat(), Some(42));
+        assert!(core.library_command(LibraryCommand::Reindex(42)).is_empty());
+        let effects = core.library_event(LibraryEvent::Indexed {
+            request,
+            result: Err(AppError::Timeout("Telegram")),
+        });
+        assert!(matches!(
+            effects.as_slice(),
+            [Effect::Library(LibraryEffect::Failed {
+                retry: LibraryRetry::Reindex(42),
+                ..
+            })]
+        ));
+    }
+
+    #[test]
+    fn cancelling_history_search_keeps_committed_tracks_and_ignores_late_results() {
+        let mut core = core();
+        let refresh = index(&mut core);
+        assert!(
+            core.library_command(LibraryCommand::CancelReindex(42))
+                .is_empty()
+        );
+        assert!(core.library.accepts_index(refresh, Some(42)));
+        let effects = core.library_command(LibraryCommand::Reindex(42));
+        let [Effect::Library(LibraryEffect::Index { operation, .. })] = effects.as_slice() else {
+            panic!("Expected a history search");
+        };
+        let request = operation.key();
+        core.library_command(LibraryCommand::CancelReindex(77));
+        assert!(!operation.cancel.is_cancelled());
+        let patch = |message| LibraryEvent::Patch {
+            request,
+            patch: MediaPatch {
+                chat: 42,
+                tracks: vec![track(message).into()],
+                ..Default::default()
+            },
+        };
+        core.library_event(patch(8));
+        assert!(
+            core.library_command(LibraryCommand::CancelReindex(42))
+                .is_empty()
+        );
+        assert!(operation.cancel.is_cancelled());
+        assert_eq!(core.library().reindexing_chat(), None);
+
+        assert!(!core.library_command(LibraryCommand::Reindex(42)).is_empty());
+        assert!(core.library_event(patch(9)).is_empty());
+        assert!(
+            core.library_event(LibraryEvent::Indexed {
+                request,
+                result: Err(AppError::Cancelled),
+            })
+            .is_empty()
+        );
+        assert_eq!(core.library().reindexing_chat(), Some(42));
+        let tracks = &core.view().playlists[0].tracks;
+        assert!(tracks.iter().any(|track| track.message == 8));
+        assert!(tracks.iter().all(|track| track.message != 9));
+    }
+
     #[test]
     fn superseded_index_pages_and_terminal_events_cannot_mutate_new_work() {
         let mut core = core();

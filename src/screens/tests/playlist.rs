@@ -423,6 +423,116 @@ fn playlist_pin_remains_in_the_playlist_menu() {
 }
 
 #[test]
+fn playlist_menu_offers_history_search_separately_from_refresh() {
+    use gramwave_application::library::LibraryCommand;
+    use serde_json::json;
+    use std::{sync::mpsc, time::Duration};
+
+    for compact in [false, true] {
+        let mut h = Harness::new();
+        h.size.y = if compact { 550. } else { 620. };
+        let (send, requests) = mpsc::channel();
+        let tg =
+            crate::telegram::Telegram::mock_rpc(move |request| match request["@type"].as_str() {
+                Some("searchChatMessages") => {
+                    let _ = send.send("searchChatMessages");
+                    json!({"messages": [], "next_from_message_id": 0})
+                }
+                Some("getChatHistory") => {
+                    let _ = send.send("getChatHistory");
+                    json!({"messages": []})
+                }
+                _ => json!({}),
+            });
+        h.app
+            .library_command(LibraryCommand::Connected(tg.connection));
+        h.app.tg = Some(tg);
+        h.settle();
+        let menu = if compact {
+            let search: egui::Rect = h
+                .ctx
+                .data(|data| data.get_temp(egui::Id::new(("test-search-rect", "track-search"))))
+                .unwrap();
+            search.right_center() + egui::vec2(28., 0.)
+        } else {
+            menu_text(&mut h, "…")[0]
+        };
+        h.click(menu);
+        h.settle();
+        let refresh = menu_text(&mut h, "Refresh library")[0];
+        let search = menu_text(&mut h, "Find old tracks")[0];
+        let (search_id, info): (egui::Id, egui::Rect) = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new("test-find-old-tracks")))
+            .unwrap();
+        assert!(refresh.y < search.y);
+        assert!(info.left() > search.x && info.y_range().contains(search.y));
+        assert_eq!(info.size(), egui::Vec2::splat(24.));
+        let palette = design::palette(h.app.state.view().light);
+        let frame = h.frame(vec![egui::Event::PointerMoved(search)]);
+        assert!(frame.shapes.iter().any(|painted| {
+            matches!(&painted.shape, egui::Shape::Rect(rect)
+                if rect.fill == palette.selected && rect.rect.contains(search)
+                    && rect.rect.contains_rect(info))
+        }));
+        let frame = h.frame(vec![egui::Event::PointerMoved(info.center())]);
+        assert!(frame.shapes.iter().any(|painted| {
+            matches!(&painted.shape, egui::Shape::Circle(circle)
+                if circle.center == info.center() && circle.radius == 12.)
+        }));
+        assert!(!menu_text(&mut h, "Scans the chat history for tracks missing from Telegram search. This may take a long time.").is_empty());
+        h.click(info.center());
+        assert!(h.app.state.library().indexing_chat().is_none());
+        assert!(!menu_text(&mut h, "Find old tracks").is_empty());
+
+        let refresh = menu_text(&mut h, "Refresh library")[0];
+        h.click(refresh);
+        assert_eq!(
+            requests.recv_timeout(Duration::from_secs(2)).unwrap(),
+            "searchChatMessages"
+        );
+        assert_eq!(h.app.state.library().reindexing_chat(), None);
+
+        h.click(menu);
+        h.settle();
+        let search = menu_text(&mut h, "Find old tracks")[0];
+        if compact {
+            h.click(search);
+        } else {
+            h.ctx.memory_mut(|m| m.request_focus(search_id));
+            h.key(egui::Key::Enter);
+        }
+        assert_eq!(h.app.state.library().reindexing_chat(), Some(0));
+        assert!(
+            (0..3).any(|_| requests.recv_timeout(Duration::from_secs(2)) == Ok("getChatHistory"))
+        );
+
+        if compact {
+            h.size.x = 450.;
+            h.settle();
+        }
+        let status = "Searching chat history…";
+        let label = menu_text(&mut h, status)[0];
+        let cancel = menu_text(&mut h, "Cancel")[0];
+        assert!((cancel.y - label.y).abs() < 3.);
+        assert!(cancel.x > label.x && cancel.x < h.size.x);
+        if compact {
+            h.click(cancel);
+        } else {
+            let cancel_id = h.ctx.data(|data| {
+                data.get_temp(egui::Id::new("test-cancel-history-search"))
+                    .unwrap()
+            });
+            h.ctx.memory_mut(|m| m.request_focus(cancel_id));
+            h.key(egui::Key::Enter);
+        }
+        assert_eq!(h.app.state.library().reindexing_chat(), None);
+        assert!(menu_text(&mut h, status).is_empty());
+        assert!(menu_text(&mut h, "Cancel").is_empty());
+    }
+}
+
+#[test]
 fn choosing_a_search_result_rebuilds_queue_for_mouse_keyboard_and_menu() {
     for activation in ["mouse", "keyboard", "menu"] {
         let mut h = Harness::new();
@@ -1542,6 +1652,6 @@ fn a_downward_scroll_requests_playlist_metadata_without_opening_the_chat_again()
     h.settle();
     let effects = h.app.state.pump(now, true);
     assert!(matches!(&effects[..], [
-        Effect::Library(LibraryEffect::Index { playlist, refresh: false, .. })
+        Effect::Library(LibraryEffect::Index { playlist, mode: gramwave_application::library::IndexMode::Page, .. })
     ] if playlist.cursors[0] == 100));
 }

@@ -129,6 +129,73 @@ async fn refresh_async<F: std::future::Future<Output = Result<Value, AppError>>>
             cursor = next;
         }
     }
+    verify_indexed_messages(&p, current, call, emit).await
+}
+
+async fn reindex_async<F: std::future::Future<Output = Result<Value, AppError>>>(
+    p: Playlist,
+    current: impl Fn() -> bool,
+    mut call: impl FnMut(Value) -> F,
+    mut emit: impl FnMut(Changes),
+) -> Result<(), AppError> {
+    let mut cursor = 0;
+    loop {
+        if !current() {
+            return Err(AppError::Cancelled);
+        }
+        // TDLib's media search can miss messages until their history is loaded.
+        let batch = call(json!({
+            "@type": "getChatHistory",
+            "chat_id": p.id,
+            "from_message_id": cursor,
+            "offset": 0,
+            "limit": 100,
+            "only_local": false,
+        }))
+        .await?;
+        if !current() {
+            return Err(AppError::Cancelled);
+        }
+        let messages = batch["messages"]
+            .as_array()
+            .ok_or_else(|| AppError::Protocol("Invalid chat history response".into()))?;
+        if messages.is_empty() {
+            break;
+        }
+        let next = messages
+            .last()
+            .and_then(|message| message["id"].as_i64())
+            .filter(|&id| id > 0 && (cursor == 0 || id < cursor))
+            .ok_or_else(|| AppError::Protocol("Chat history cursor did not advance".into()))?;
+        let tracks: Vec<_> = messages
+            .iter()
+            .filter_map(|message| track(p.id, message))
+            .filter(|track| p.filters[usize::from(track.kind)])
+            .collect();
+        if !tracks.is_empty() {
+            emit(Changes {
+                chat: p.id,
+                tracks,
+                ..Default::default()
+            });
+        }
+        cursor = next;
+    }
+    verify_indexed_messages(&p, current, call, &mut emit).await?;
+    emit(Changes {
+        chat: p.id,
+        pagination: p.filters.map(|enabled| enabled.then_some((0, true))),
+        ..Default::default()
+    });
+    Ok(())
+}
+
+async fn verify_indexed_messages<F: std::future::Future<Output = Result<Value, AppError>>>(
+    p: &Playlist,
+    current: impl Fn() -> bool,
+    mut call: impl FnMut(Value) -> F,
+    mut emit: impl FnMut(Changes),
+) -> Result<(), AppError> {
     // Check only already indexed messages. Absence from one search page says
     // nothing about older tracks; a failed RPC must never erase them.
     let ids: Vec<_> = p.tracks.iter().map(|t| t.message).collect();
@@ -496,6 +563,21 @@ pub(crate) async fn refresh_library(
     )
     .await
 }
+pub(crate) async fn reindex_library(
+    tg: &Telegram,
+    p: Playlist,
+    cancel: &tokio_util::sync::CancellationToken,
+    emit: impl FnMut(Changes),
+) -> Result<(), AppError> {
+    reindex_async(
+        p,
+        || !cancel.is_cancelled(),
+        |value| tg.call_async(value, cancel),
+        emit,
+    )
+    .await
+}
+
 pub(crate) async fn index_library(
     tg: &Telegram,
     p: Playlist,

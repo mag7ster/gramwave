@@ -257,6 +257,55 @@ mod refresh_tests {
         assert_eq!(displayed.cursors, [100, 0, 0]);
         assert_eq!(displayed.done, [true; 3]);
     }
+    #[tokio::test]
+    async fn reindex_recovers_missing_music_from_completed_playlist() {
+        let mut displayed = library();
+        let mut requests = Vec::new();
+        reindex_async(
+            displayed.clone(),
+            || true,
+            |v| {
+                let response = match v["@type"].as_str().unwrap() {
+                    "getChatHistory" => {
+                        assert_eq!(v["only_local"], false);
+                        let cursor = v["from_message_id"].as_i64().unwrap();
+                        requests.push(cursor);
+                        match cursor {
+                            0 => json!({"messages":[message(200,"Known")]}),
+                            200 => {
+                                json!({"messages":[{"id":150,"content":{"@type":"messageText"}}]})
+                            }
+                            150 => json!({"messages":[message(40,"Recovered")]}),
+                            40 => json!({"messages":[]}),
+                            _ => panic!("Unexpected cursor {cursor}"),
+                        }
+                    }
+                    "getMessages" => {
+                        json!({"messages":[message(200,"Known"),message(100,"Older song")]})
+                    }
+                    other => panic!("Unexpected RPC {other}"),
+                };
+                std::future::ready(Ok(response))
+            },
+            |patch| {
+                gramwave_application::core::LibraryPatch::from(patch)
+                    .apply(&mut displayed, &HashSet::new())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(requests, [0, 200, 150, 40]);
+        assert_eq!(
+            displayed
+                .tracks
+                .iter()
+                .map(|t| t.message)
+                .collect::<Vec<_>>(),
+            [200, 100, 40]
+        );
+        assert!(displayed.done[0]);
+    }
+
     #[test]
     fn partial_head_and_failed_verification_do_not_erase_history() {
         for fail in [false, true] {

@@ -212,6 +212,10 @@ the history boundary. The application waits at the boundary and uses the normal
 playback preparation path when a page is ready. Existing sessions without
 continuation data restore as finite queues.
 
+The playlist menu’s Find old tracks action walks chat history and adds audio
+from enabled filters, including messages missing from Telegram’s filtered search.
+Regular refresh uses the filtered search.
+
 Scrolling near the loaded boundary requests one page of queue or playlist
 metadata. A temporary failure keeps that request eligible for a timed retry
 while the viewport stays near the boundary. Playback can keep requesting its

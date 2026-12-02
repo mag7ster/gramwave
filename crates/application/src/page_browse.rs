@@ -265,7 +265,9 @@ impl AppCore {
             return;
         }
         match order {
-            PlaylistOrder::NewestFirst => self.request_playlist_index(chat, false, effects),
+            PlaylistOrder::NewestFirst => {
+                self.request_playlist_index(chat, crate::library::IndexMode::Page, effects)
+            }
             PlaylistOrder::OldestFirst => self.request_oldest(chat, true, effects),
         }
     }

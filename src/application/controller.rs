@@ -46,6 +46,7 @@ pub(crate) enum Event {
 pub(crate) enum RetryAction {
     Playback(gramwave_application::model::Track),
     Chat(i64),
+    Reindex(i64),
     Offline(gramwave_application::model::Track),
     Catalog,
 }
@@ -440,6 +441,9 @@ impl DesktopApp {
             track.into(),
         ));
     }
+    pub(crate) fn reindex_chat(&mut self, chat: i64) {
+        self.library_command(gramwave_application::library::LibraryCommand::Reindex(chat));
+    }
     pub(crate) fn retry_error(&mut self) {
         self.error.clear();
         match self.error_retry.take() {
@@ -454,6 +458,7 @@ impl DesktopApp {
             }
             Some(RetryAction::Offline(_)) => {}
             Some(RetryAction::Catalog) => self.sync(),
+            Some(RetryAction::Reindex(chat)) => self.reindex_chat(chat),
             None => {}
         }
     }
