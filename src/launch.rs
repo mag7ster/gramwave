@@ -26,7 +26,7 @@ pub struct LaunchOptions {
     pub size: Option<String>,
     #[arg(long, help = tr("Set the demo UI scale between 0.5 and 3"))]
     pub scale: Option<f32>,
-    #[arg(long, help = tr("Set the smoke-test screenshot path (default /tmp/gramwave-preview.png)"))]
+    #[arg(long, help = tr("Set the smoke-test screenshot path (default gramwave-preview.png in the temporary directory)"))]
     pub screenshot: Option<PathBuf>,
     #[arg(long, help = tr("Start without a window or tray. Sign in through the graphical app first."))]
     pub headless: bool,

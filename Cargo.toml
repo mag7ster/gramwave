@@ -3,7 +3,7 @@ name = "gramwave"
 version = "0.4.2"
 edition = "2024"
 license = "MIT"
-description = "Gramwave, a read-only Telegram music player for Linux"
+description = "Gramwave, a read-only Telegram music player"
 
 [[bin]]
 name = "gramwave-dev"
@@ -19,9 +19,10 @@ native-tests = ["audio", "webm-emoji"]
 release-branding = []
 audio = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:rodio", "dep:rtrb", "dep:rubato", "dep:symphonia", "dep:symphonia-adapter-libopus"]
 webm-emoji = ["dep:rusty_vp9", "dep:webm-iterable"]
-telegram = ["dep:tdlib-rs"]
-download-tdlib = ["telegram", "tdlib-rs/download-tdlib"]
+telegram = []
+download-tdlib = ["telegram", "dep:tdlib-rs"]
 vulkan = ["eframe/wgpu_no_default_features", "dep:wgpu"]
+dx12 = ["eframe/wgpu_no_default_features", "dep:wgpu"]
 
 [dependencies]
 gramwave-domain = { path = "crates/domain" }
@@ -44,7 +45,6 @@ clap = { version = "4.5", features = ["derive"] }
 getrandom = "0.3"
 tempfile = "3"
 futures-util = "0.3"
-tdlib-rs = { version = "=1.4.0", optional = true }
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "links", "wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -76,9 +76,20 @@ wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wgpu = { version = "30.0", default-features = false, features = ["vulkan"], optional = true }
 winit = { version = "0.30", default-features = false }
 
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+directories = "6"
+fastframe-tray = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4" }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["dx12"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [build-dependencies]
-tdlib-rs = { version = "=1.4.0", optional = true }
+tdlib-rs = { version = "=1.4.0", features = ["download-tdlib"], optional = true }
 fastframe-i18n = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4", features = ["build"] }
+
+[lints.cargo]
+unused_dependencies = "deny"
 
 [patch.crates-io]
 symphonia-format-isomp4 = { path = "vendor/symphonia-format-isomp4" }

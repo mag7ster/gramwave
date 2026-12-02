@@ -406,6 +406,7 @@ impl App {
     fn hide_window(&mut self, ctx: &egui::Context) {
         self.tray_focus = None;
         self.hidden = true;
+        #[cfg(target_os = "linux")]
         if let Some(tray) = &self.tray {
             tray.set_window(None);
         }
@@ -415,7 +416,7 @@ impl App {
     fn request_tray_focus(
         &mut self,
         ctx: &egui::Context,
-        token: Option<String>,
+        _token: Option<String>,
         hide_if_denied: bool,
     ) {
         if let Some(pending) = &mut self.tray_focus {
@@ -431,7 +432,7 @@ impl App {
             && !self
                 .tray
                 .as_ref()
-                .is_some_and(|tray| tray.activate_window(token.as_deref()))
+                .is_some_and(|tray| tray.activate_window(_token.as_deref()))
         {
             if hide_if_denied {
                 self.hide_window(ctx);
@@ -483,6 +484,7 @@ impl App {
             return;
         }
         match event {
+            #[cfg(target_os = "linux")]
             TrayEvent::FocusRequested {
                 window,
                 sent_at,
@@ -577,7 +579,7 @@ impl App {
                         self.options
                             .screenshot
                             .clone()
-                            .unwrap_or_else(|| "/tmp/gramwave-preview.png".into()),
+                            .unwrap_or_else(|| std::env::temp_dir().join("gramwave-preview.png")),
                         &bytes,
                         image.width() as u32,
                         image.height() as u32,
@@ -853,6 +855,7 @@ mod tests {
         assert!(app.reopen_token.take().is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn tray_toggle_without_a_wayland_activation_path_hides_immediately() {
         let mut app = App::new_at(std::path::PathBuf::new(), true);

@@ -264,8 +264,11 @@ impl LocalSource {
 
 impl Read for LocalSource {
     fn read(&mut self, destination: &mut [u8]) -> io::Result<usize> {
-        use std::os::unix::fs::FileExt;
-        let count = self.file.read_at(destination, self.offset)?;
+        #[cfg(unix)]
+        let count = std::os::unix::fs::FileExt::read_at(&*self.file, destination, self.offset)?;
+        #[cfg(windows)]
+        let count =
+            std::os::windows::fs::FileExt::seek_read(&*self.file, destination, self.offset)?;
         self.offset += count as u64;
         Ok(count)
     }
@@ -290,5 +293,28 @@ impl MediaSource for LocalSource {
 
     fn byte_len(&self) -> Option<u64> {
         Some(self.size)
+    }
+}
+
+#[cfg(test)]
+mod local_tests {
+    use super::*;
+    use std::{io::Write, sync::Arc};
+
+    #[test]
+    fn local_decoders_keep_independent_positions() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"abcdef").unwrap();
+        let file = Arc::new(file);
+        let mut first = LocalSource::new(file.clone()).unwrap();
+        let mut second = LocalSource::new(file).unwrap();
+        first.seek(SeekFrom::Start(3)).unwrap();
+        let mut byte = [0];
+        first.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'd']);
+        second.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'a']);
+        first.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [b'e']);
     }
 }

@@ -50,6 +50,14 @@ pub(crate) type PlaylistHead = Arc<tokio::sync::OnceCell<Value>>;
 type PlaylistHeads = Arc<Mutex<HashMap<(i64, String), (Instant, PlaylistHead)>>>;
 pub(crate) const PLAYLIST_HEAD_AGE: Duration = Duration::from_secs(300);
 
+#[cfg(feature = "telegram")]
+unsafe extern "C" {
+    fn td_create_client_id() -> i32;
+    fn td_send(client_id: i32, request: *const std::ffi::c_char);
+    fn td_receive(timeout: f64) -> *const std::ffi::c_char;
+    fn td_execute(request: *const std::ffi::c_char) -> *const std::ffi::c_char;
+}
+
 #[derive(Clone)]
 pub struct Telegram {
     send: mpsc::Sender<Value>,
@@ -70,11 +78,6 @@ impl Telegram {
         wake: fastframe_shell::Waker,
     ) -> Result<(Self, mpsc::Receiver<TelegramUpdate>), String> {
         use std::ffi::{CStr, CString};
-        unsafe extern "C" {
-            fn td_send(client_id: i32, request: *const std::ffi::c_char);
-            fn td_receive(timeout: f64) -> *const std::ffi::c_char;
-            fn td_execute(request: *const std::ffi::c_char) -> *const std::ffi::c_char;
-        }
         static CONNECTION: AtomicU64 = AtomicU64::new(1);
         let connection = CONNECTION.fetch_add(1, Ordering::Relaxed);
         let (send, rx) = mpsc::channel::<Value>();
@@ -88,12 +91,12 @@ impl Telegram {
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = stopping.clone();
         let worker = std::thread::spawn(move || {
-            unsafe {
+            let id = unsafe {
                 td_execute(
                     c"{\"@type\":\"setLogVerbosityLevel\",\"new_verbosity_level\":0}".as_ptr(),
                 );
-            }
-            let id = tdlib_rs::create_client();
+                td_create_client_id()
+            };
             let mut closing = None;
             let mut awaiting_qr_confirmation = false;
             loop {
@@ -866,10 +869,32 @@ impl TelegramGateway for Telegram {
                 AuthRequest::Resend => json!({"@type":"resendAuthenticationCode","reason":null}),
                 AuthRequest::Close => json!({"@type":"close"}),
                 AuthRequest::Parameters(p) => {
-                    json!({"@type":"setTdlibParameters","database_directory":p.database,"files_directory":p.files,"use_message_database":true,"use_file_database":true,"use_chat_info_database":true,"use_secret_chats":false,"api_id":p.api_id,"api_hash":p.api_hash,"system_language_code":"en","device_model":"Gramwave","system_version":"Linux","application_version":env!("CARGO_PKG_VERSION")})
+                    let system = match std::env::consts::OS {
+                        "linux" => "Linux",
+                        "macos" => "macOS",
+                        "windows" => "Windows",
+                        other => other,
+                    };
+                    json!({"@type":"setTdlibParameters","database_directory":p.database,"files_directory":p.files,"use_message_database":true,"use_file_database":true,"use_chat_info_database":true,"use_secret_chats":false,"api_id":p.api_id,"api_hash":p.api_hash,"system_language_code":"en","device_model":"Gramwave","system_version":system,"application_version":env!("CARGO_PKG_VERSION")})
                 }
             };
             self.call_async(value, cancel).await.map(|_| ())
         })
     }
+}
+
+#[cfg(all(test, feature = "telegram"))]
+#[test]
+fn linked_tdlib_reports_expected_version() {
+    use std::ffi::CStr;
+
+    // TDLib owns the result and keeps it valid until the next call on this thread.
+    let response = unsafe {
+        let response = td_execute(c"{\"@type\":\"getOption\",\"name\":\"version\"}".as_ptr());
+        assert!(!response.is_null());
+        CStr::from_ptr(response)
+    };
+    let version: serde_json::Value = serde_json::from_slice(response.to_bytes()).unwrap();
+    assert_eq!(version["value"], "1.8.61");
+    assert!(unsafe { td_create_client_id() } > 0);
 }

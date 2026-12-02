@@ -67,6 +67,12 @@ impl Resident for App {
 }
 pub fn run() -> eframe::Result {
     let options = crate::launch::options();
+    #[cfg(not(target_os = "linux"))]
+    if options.headless {
+        return Err(application_error(crate::tr(
+            "--headless is available on Linux",
+        )));
+    }
     if options.daemon {
         #[cfg(target_os = "linux")]
         return daemon::launch(options.demo).map_err(application_error);
@@ -92,8 +98,10 @@ pub fn run() -> eframe::Result {
             Some("ok".into())
         } else if request == "present" {
             Some("running".into())
-        } else {
+        } else if cfg!(target_os = "linux") {
             crate::adapters::control::bridge(request, &control_tx, || wake.wake())
+        } else {
+            None
         }
     }) {
         fastframe_instance::Claim::First(g) => g,
@@ -119,18 +127,33 @@ pub fn run() -> eframe::Result {
     let app_id = crate::adapters::window_activation::app_id(app.demo);
     fastframe_titlebar::set_enabled(true);
     let shell = Shell::new(app, &waker).start_hidden(options.headless);
+    #[cfg(not(target_os = "linux"))]
+    let shell = shell.idle(fastframe_tray::idle);
     shell.run(|lease| {
         let viewport = egui::ViewportBuilder::default()
             .with_inner_size(crate::launch::options().window_size())
-            .with_decorations(!fastframe_titlebar::enabled())
+            .with_decorations(cfg!(target_os = "macos") || !fastframe_titlebar::enabled())
+            .with_fullsize_content_view(cfg!(target_os = "macos"))
+            .with_titlebar_shown(!cfg!(target_os = "macos"))
+            .with_title_shown(!cfg!(target_os = "macos"))
             .with_min_inner_size(crate::launch::MIN_WINDOW_SIZE);
         #[cfg(target_os = "linux")]
         let viewport = viewport.with_app_id(app_id);
-        #[cfg(feature = "vulkan")]
+        #[cfg(any(
+            all(target_os = "linux", feature = "vulkan"),
+            all(windows, feature = "dx12")
+        ))]
         let wgpu_options = {
             use eframe::egui_wgpu;
             let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-            setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+            #[cfg(target_os = "linux")]
+            {
+                setup.instance_descriptor.backends = wgpu::Backends::VULKAN;
+            }
+            #[cfg(windows)]
+            {
+                setup.instance_descriptor.backends = wgpu::Backends::DX12;
+            }
             egui_wgpu::WgpuConfiguration {
                 wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
                 ..Default::default()
@@ -140,11 +163,20 @@ pub fn run() -> eframe::Result {
             crate::identity::APP_NAME,
             eframe::NativeOptions {
                 viewport,
-                #[cfg(feature = "vulkan")]
+                #[cfg(any(
+                    all(target_os = "linux", feature = "vulkan"),
+                    all(windows, feature = "dx12")
+                ))]
                 renderer: eframe::Renderer::Wgpu,
-                #[cfg(not(feature = "vulkan"))]
+                #[cfg(not(any(
+                    all(target_os = "linux", feature = "vulkan"),
+                    all(windows, feature = "dx12")
+                )))]
                 renderer: eframe::Renderer::Glow,
-                #[cfg(feature = "vulkan")]
+                #[cfg(any(
+                    all(target_os = "linux", feature = "vulkan"),
+                    all(windows, feature = "dx12")
+                ))]
                 wgpu_options,
                 ..Default::default()
             },
@@ -177,6 +209,14 @@ pub fn run() -> eframe::Result {
                             activation.activate(Some(token));
                         }
                         tray.set_window(activation);
+                    }
+                    app
+                };
+                #[cfg(not(target_os = "linux"))]
+                let app = {
+                    let mut app = app;
+                    if let Some(tray) = &mut app.tray {
+                        tray.attach();
                     }
                     app
                 };
