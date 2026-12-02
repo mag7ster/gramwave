@@ -18,12 +18,14 @@ Read `ARCHITECTURE.md` before changing layer boundaries or persistence.
 
 - `cargo run --no-default-features -- --demo`: preview fictional data without TDLib or account services.
 - `cargo run --release --locked`: launch the real player. See [Build and run](README.md#build-and-run) for dependencies and Telegram credentials.
-- `cargo fmt --all --check`: verify formatting.
-- `cargo clippy --workspace --locked --all-targets -- -D warnings`: lint; repeat with `--no-default-features` before `--`.
-- `cargo test --workspace --locked`: run the default suite; repeat with `--no-default-features`.
-- `cargo build --workspace --locked --release`: build an optimized binary.
 
-Use Cargo checks for routine features and commits. Build Gramwave through
+For bug fixes, locate the failing entry point and the owner of its state, then
+test the suspected cause. Expand the search if the evidence points elsewhere.
+After a long interrupted investigation, hand off the symptom, relevant function,
+current hypothesis and test to a fresh session.
+
+Run the regression test and checks for the affected component locally. CI runs
+the full feature matrix on the PR. Build Gramwave through
 Homebrew or run `~/homebrew-gramwave/release.sh` only when the user explicitly
 requests a release.
 
@@ -50,11 +52,11 @@ Use the narrowest test that can reproduce the failure through the relevant entry
 
 Automate UI behavior that matters to users, such as keyboard access, queue interactions, seeking, and controls remaining usable during resize. Check cosmetic changes such as spacing, opacity, and animation motion in the demo. UI changes should include demo screenshots in light and dark themes.
 
-Run native checks with `cargo test --workspace --locked --features native-tests --lib -- --test-threads=1`. These require the platform audio development libraries, TDLib, and loopback sockets. Run `scripts/check-control.py` and `scripts/check-mpris.py` for desktop integration in a graphical D-Bus session. Authenticated playback needs manual verification. See [Verification](ARCHITECTURE.md#verification) for the full command matrix.
+Run native checks with `cargo test --workspace --locked --features native-tests --lib -- --test-threads=1`. These require the platform audio development libraries, TDLib, and loopback sockets. Run `scripts/check-control.py` and `scripts/check-mpris.py` for desktop integration in a graphical D-Bus session. Use a temporary XDG_DATA_HOME for sign-in tests. Authenticated playback needs manual verification. See [Verification](ARCHITECTURE.md#verification) for the full command matrix.
 
 ## Commit & Pull Request Guidelines
 
-History uses imperative, capitalized subjects such as “Fix…” or “Add…”, without mandatory prefixes. Keep commits focused. PRs should explain behavior, link relevant issues, report validation and manual-test gaps, and include screenshots for visual changes. Run checks for both default and disabled default features.
+History uses imperative, capitalized subjects such as “Fix…” or “Add…”, without mandatory prefixes. Keep commits focused. PRs should explain behavior, link relevant issues, report validation and manual-test gaps, and include screenshots for visual changes. Push changes to a topic branch and open a PR. Merge after Format, Rust (default), and Rust (minimal) pass.
 
 ## Security & Configuration
 
