@@ -21,8 +21,12 @@ on:
       target:
         description: Packages to rehearse
         type: choice
-        options: [all, macos, windows]
+        options: [all, macos, windows, windows-x64-sign-in]
         default: all
+      archive_public_key:
+        description: PEM RSA public key for encrypting the Windows sign-in preview
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -51,7 +55,13 @@ jobs:
           TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
           CANDIDATE_COMMIT: ${{ inputs.commit }}
           CHECK_TAP_COMMIT: ${{ inputs.tap_commit }}
+          ARCHIVE_PUBLIC_KEY: ${{ inputs.archive_public_key }}
+          PACKAGE_TARGET: ${{ inputs.target }}
         run: |
+          if [[ "$PACKAGE_TARGET" == windows-x64-sign-in && -z "$ARCHIVE_PUBLIC_KEY" ]]; then
+            echo 'Supply archive_public_key for the Windows sign-in preview'
+            exit 1
+          fi
           if [[ -n "$CANDIDATE_COMMIT" && -z "$TAG" ]]; then
             python3 scripts/homebrew-release.py candidate "$CANDIDATE_COMMIT"
           elif [[ -n "$TAG" && -z "$CANDIDATE_COMMIT" ]]; then
@@ -143,7 +153,7 @@ jobs:
           compression-level: 0
 
   homebrew-macos:
-    if: github.event_name == 'push' || inputs.target != 'windows'
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'macos'
     name: Homebrew (arm64_sequoia)
     needs: source
     runs-on: macos-15
@@ -192,7 +202,7 @@ jobs:
   windows:
     if: >-
       ${{ !cancelled() && needs.source.result == 'success' &&
-      (needs.ports.result == 'success' || inputs.target == 'windows') }}
+      (needs.ports.result == 'success' || inputs.target == 'windows' || inputs.target == 'windows-x64-sign-in') }}
     needs: [source, ports]
     uses: ./.github/workflows/windows-release.yml
     with:
@@ -200,6 +210,8 @@ jobs:
       tag: ${{ needs.source.outputs.tag }}
       publish: ${{ github.event_name == 'push' }}
       verify: ${{ inputs.target == 'windows' }}
+      sign-in-preview: ${{ inputs.target == 'windows-x64-sign-in' }}
+      archive-public-key: ${{ inputs.archive_public_key }}
 
   assemble:
     needs: [source, ci, homebrew, homebrew-macos, windows]
