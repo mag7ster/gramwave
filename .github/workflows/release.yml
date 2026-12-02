@@ -18,6 +18,10 @@ on:
         description: Optional full tap commit SHA for a packaging rehearsal
         type: string
         required: false
+      macos_only:
+        description: Check only the macOS Homebrew bottle
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,18 +61,21 @@ jobs:
           fi
 
   ci:
+    if: github.event_name == 'push' || !inputs.macos_only
     needs: source
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.source.outputs.commit }}
 
   ports:
+    if: github.event_name == 'push' || !inputs.macos_only
     needs: source
     uses: ./.github/workflows/ports.yml
     with:
       ref: ${{ needs.source.outputs.commit }}
 
   homebrew:
+    if: github.event_name == 'push' || !inputs.macos_only
     name: Homebrew (${{ matrix.arch }})
     needs: source
     runs-on: ${{ matrix.runner }}
