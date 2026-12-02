@@ -212,16 +212,20 @@ def stage(tag, tap, dist):
     commit_formulae(tap, tag)
 
 
-def release(tag, dist):
+def release(tag, dist, *, promote):
     files = sorted(dist.glob("*.bottle.tar.gz")) + sorted(dist.glob("*.exe")) + [dist / "SHA256SUMS"]
     result = output("gh", "api", "--paginate", f"repos/{SOURCE}/releases?per_page=100",
                     "--jq", f'.[] | select(.tag_name == "{tag}")')
     if not result:
+        if promote:
+            raise SystemExit(f"GitHub pre-release {tag} does not exist")
         run("gh", "release", "create", tag, "--repo", SOURCE, "--verify-tag",
-            "--draft", "--generate-notes", "--title", f"Gramwave {tag[1:]}")
+            "--draft", "--prerelease", "--generate-notes", "--title", f"Gramwave {tag[1:]}")
         result = output("gh", "api", f"repos/{SOURCE}/releases/tags/{tag}")
 
     existing = json.loads(result)
+    if promote and existing["draft"]:
+        raise SystemExit(f"GitHub pre-release {tag} has not been published")
     assets = {asset["name"]: asset for asset in existing["assets"]}
     for path in files:
         asset = assets.get(path.name)
@@ -235,11 +239,13 @@ def release(tag, dist):
             run("gh", "api", "--method", "DELETE", f"repos/{SOURCE}/releases/assets/{asset['id']}")
         run("gh", "release", "upload", tag, str(path), "--repo", SOURCE)
     if existing["draft"]:
-        run("gh", "release", "edit", tag, "--draft=false", "--repo", SOURCE)
+        run("gh", "release", "edit", tag, "--draft=false", "--prerelease", "--latest=false", "--repo", SOURCE)
     for path in files:
         run("curl", "--fail", "--silent", "--show-error", "--location", "--head",
             "--retry", "3", "--output", os.devnull,
             f"{SOURCE_URL}/releases/download/{tag}/{path.name}")
+    if promote and existing["prerelease"]:
+        run("gh", "release", "edit", tag, "--prerelease=false", "--latest", "--repo", SOURCE)
 
 
 def main():
@@ -260,8 +266,8 @@ def main():
         prepare(tag, work, tap, dist)
     elif command == "stage":
         stage(tag, tap, dist)
-    elif command == "release":
-        release(tag, dist)
+    elif command in ("prerelease", "promote"):
+        release(tag, dist, promote=command == "promote")
     else:
         raise SystemExit(f"Unknown release step {command!r}")
 
