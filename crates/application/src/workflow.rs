@@ -7,6 +7,7 @@ use crate::{
     persistence::ChangeSet,
     ports::{PlaybackEvent, PlayerCommand, PlayerSnapshot},
     tasks::{Operation, RequestId},
+    telegram::{AuthRequest, AuthorizationState},
 };
 
 pub enum Effect {
@@ -286,8 +287,7 @@ impl AppCore {
                     self.queue_work.cancel_page();
                     self.shuffle_work.cancel();
                     self.library.invalidate();
-                    self.auth
-                        .transition(crate::telegram::AuthorizationState::Starting);
+                    self.auth.transition(AuthorizationState::Starting);
                     effects.extend([
                         Effect::Connect,
                         Effect::Notice(crate::notice::Notice::Connecting),
@@ -376,7 +376,24 @@ impl AppCore {
             AppCommand::PruneAudioCache => self.prune_audio_cache(),
             AppCommand::ClearAudioCache(chat) => self.offline.clear_cache(chat),
             AppCommand::Authenticate(request) => {
+                let allowed = match request {
+                    AuthRequest::Phone(_) => self.auth.state() == &AuthorizationState::Phone,
+                    AuthRequest::Qr => matches!(
+                        self.auth.state(),
+                        AuthorizationState::Phone | AuthorizationState::Code { .. }
+                    ),
+                    AuthRequest::CancelQr => {
+                        matches!(self.auth.state(), AuthorizationState::Confirmation(_))
+                    }
+                    _ => true,
+                };
+                if !allowed {
+                    return effects;
+                }
                 if let Some(operation) = self.auth.begin() {
+                    if matches!(request, AuthRequest::CancelQr) {
+                        self.auth.qr_cancel_state = Some(self.auth.state().clone());
+                    }
                     effects.push(Effect::Authenticate { operation, request });
                 }
             }
@@ -769,20 +786,27 @@ impl AppCore {
                 }
             }
             AppEvent::Authorization(state) => {
+                if let Some(latest) = &mut self.auth.qr_cancel_state
+                    && state != AuthorizationState::Closed
+                {
+                    *latest = state;
+                    return effects;
+                }
                 if !self.auth.transition(state.clone()) {
-                    if matches!(state, crate::telegram::AuthorizationState::Code { .. }) {
+                    if matches!(state, AuthorizationState::Code { .. }) {
                         effects.push(Effect::AuthorizationChanged(state));
                     }
                     return effects;
                 }
                 effects.push(Effect::AuthorizationChanged(state.clone()));
-                use crate::telegram::AuthorizationState;
                 match state {
-                    AuthorizationState::Phone => effects.extend(
-                        self.command(AppCommand::Authenticate(crate::telegram::AuthRequest::Qr)),
-                    ),
+                    AuthorizationState::Phone if !self.auth.prefer_phone => {
+                        effects.extend(self.command(AppCommand::Authenticate(AuthRequest::Qr)));
+                    }
+                    AuthorizationState::Confirmation(_) => self.auth.prefer_phone = false,
                     AuthorizationState::Parameters => effects.push(Effect::ParametersRequested),
                     AuthorizationState::Ready => {
+                        self.auth.prefer_phone = false;
                         self.offline.reconnect();
                         effects.extend(
                             self.library_command(crate::library::LibraryCommand::RefreshCatalog),
@@ -795,6 +819,10 @@ impl AppCore {
                         self.library.invalidate();
                         self.offline.suspend();
                         effects.push(Effect::Disconnect);
+                        if self.auth.qr_cancel_state.take().is_some() {
+                            self.auth.prefer_phone = true;
+                            effects.extend(self.command(AppCommand::Connect));
+                        }
                     }
                     _ => {}
                 }
@@ -803,7 +831,17 @@ impl AppCore {
                 if !self.auth.accepts(request) {
                     return effects;
                 }
+                // The RPC can return before the old client has released its database.
+                if self.auth.switching_to_phone()
+                    && (result.is_ok()
+                        || self.auth.qr_cancel_state == Some(AuthorizationState::Closing))
+                {
+                    return effects;
+                }
                 self.auth.active = None;
+                if let Some(state) = self.auth.qr_cancel_state.take() {
+                    effects.extend(self.event(AppEvent::Authorization(state)));
+                }
                 effects.push(Effect::AuthenticationFinished(result));
             }
             AppEvent::Snapshot(value) => self.playback.snapshot = value,

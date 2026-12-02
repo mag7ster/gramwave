@@ -22,6 +22,7 @@ pub enum AuthorizationState {
     Password(String),
     Email,
     Ready,
+    Closing,
     Closed,
 }
 #[derive(Clone, Debug)]
@@ -34,6 +35,7 @@ pub struct TelegramParameters {
 #[derive(Clone, Debug)]
 pub enum AuthRequest {
     Qr,
+    CancelQr,
     Phone(String),
     Code(String),
     EmailCode(String),

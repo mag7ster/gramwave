@@ -120,7 +120,6 @@ pub(crate) struct DesktopApp {
     pub(crate) phone: String,
     pub(crate) code: String,
     pub(crate) password: String,
-    pub(crate) qr: String,
     pub(crate) seek_preview: Option<f64>,
     pub(crate) show_remaining_time: bool,
     pub(crate) error: String,
@@ -245,11 +244,6 @@ impl DesktopApp {
             phone: String::new(),
             code: String::new(),
             password: String::new(),
-            qr: if options.preview_auth.as_deref() == Some("qr") {
-                "tg://login?token=DEMO".into()
-            } else {
-                String::new()
-            },
             seek_preview: None,
             show_remaining_time: false,
             error: String::new(),
@@ -302,7 +296,6 @@ impl DesktopApp {
         self.core_command(gramwave_application::commands::AppCommand::Connect);
     }
     pub(crate) fn connect_native(&mut self) {
-        self.qr.clear();
         self.auth_error.clear();
         self.error.clear();
         self.stream_base.clear();
@@ -647,9 +640,16 @@ impl DesktopApp {
                 self.covers.get_mut().file_ready(path);
             }
             match update {
-                TelegramUpdate::Authorization(state) => self.core_event(
-                    gramwave_application::workflow::AppEvent::Authorization(state),
-                ),
+                TelegramUpdate::Authorization(state) => {
+                    let closed =
+                        state == gramwave_application::telegram::AuthorizationState::Closed;
+                    self.core_event(gramwave_application::workflow::AppEvent::Authorization(
+                        state,
+                    ));
+                    if closed {
+                        break;
+                    }
+                }
                 update => self.library_command(
                     gramwave_application::library::LibraryCommand::Source(update),
                 ),

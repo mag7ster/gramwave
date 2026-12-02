@@ -95,6 +95,7 @@ impl Telegram {
             }
             let id = tdlib_rs::create_client();
             let mut closing = None;
+            let mut awaiting_qr_confirmation = false;
             loop {
                 loop {
                     match rx.try_recv() {
@@ -104,6 +105,19 @@ impl Telegram {
                                 .as_u64()
                                 .is_some_and(|key| !registry.lock().unwrap().contains_key(&key))
                             {
+                                continue;
+                            }
+                            if v["@type"] == "logOut" && !awaiting_qr_confirmation {
+                                if let Some(pending) = v["@extra"]
+                                    .as_u64()
+                                    .and_then(|key| registry.lock().unwrap().remove(&key))
+                                {
+                                    let _ = pending.reply.send(json!({
+                                        "@type": "error",
+                                        "code": 400,
+                                        "message": crate::tr("The QR sign-in attempt is no longer active"),
+                                    }));
+                                }
                                 continue;
                             }
                             if let Ok(s) = CString::new(v.to_string()) {
@@ -134,6 +148,10 @@ impl Telegram {
                             .is_some_and(|client| client != i64::from(id))
                         {
                             continue;
+                        }
+                        if v["@type"] == "updateAuthorizationState" {
+                            awaiting_qr_confirmation = v["authorization_state"]["@type"]
+                                == "authorizationStateWaitOtherDeviceConfirmation";
                         }
                         let update = record_download_state(&download_updates, &v);
                         if let Some(key) = v["@extra"].as_u64() {
@@ -693,6 +711,7 @@ fn privacy_safe(v: &Value) -> bool {
             | "getStorageStatistics"
             | "optimizeStorage"
             | "close"
+            | "logOut"
             | "setLogVerbosityLevel"
             | "setTdlibParameters"
             | "requestQrCodeAuthentication"
@@ -829,6 +848,7 @@ impl TelegramGateway for Telegram {
                 AuthRequest::Qr => {
                     json!({"@type":"requestQrCodeAuthentication","other_user_ids":[]})
                 }
+                AuthRequest::CancelQr => json!({"@type":"logOut"}),
                 AuthRequest::Phone(phone) => {
                     json!({"@type":"setAuthenticationPhoneNumber","phone_number":phone,"settings":null})
                 }

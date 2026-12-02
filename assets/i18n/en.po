@@ -463,10 +463,6 @@ msgstr ""
 msgid "Open source message"
 msgstr ""
 
-#: src/auth.rs:134
-msgid "Or sign in with your phone"
-msgstr ""
-
 #: src/application/cache.rs:507
 #, rust-format
 msgid "Other chats and unassigned files · {size}"
@@ -736,6 +732,14 @@ msgstr ""
 msgid "Sign in to Telegram"
 msgstr ""
 
+#: src/auth.rs:170 src/auth.rs:225
+msgid "Sign in with QR code"
+msgstr ""
+
+#: src/auth.rs:144
+msgid "Sign in with phone number"
+msgstr ""
+
 #: src/screens.rs:463
 msgid "Something went wrong"
 msgstr ""
@@ -782,6 +786,10 @@ msgstr ""
 
 #: src/application/controller.rs:224
 msgid "That code is incorrect. Please try again."
+msgstr ""
+
+#: src/adapters/telegram.rs:118
+msgid "The QR sign-in attempt is no longer active"
 msgstr ""
 
 #: src/auth.rs:96

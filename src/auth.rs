@@ -9,7 +9,8 @@ pub(crate) const TELEGRAM_CREDENTIALS: Option<(i32, &str)> =
 enum Phase {
     Disconnected,
     Starting,
-    Method,
+    Qr,
+    Phone,
     Code,
     Password,
     Email,
@@ -20,7 +21,8 @@ fn phase(tg: bool, state: &AuthorizationState) -> Phase {
         return Phase::Disconnected;
     }
     match state {
-        AuthorizationState::Phone | AuthorizationState::Confirmation(_) => Phase::Method,
+        AuthorizationState::Phone => Phase::Phone,
+        AuthorizationState::Confirmation(_) => Phase::Qr,
         AuthorizationState::Code { .. } => Phase::Code,
         AuthorizationState::Password(_) => Phase::Password,
         AuthorizationState::Email => Phase::Email,
@@ -70,10 +72,12 @@ impl App {
     }
     pub(crate) fn auth_ui(&mut self, ui: &mut egui::Ui) {
         let current = match self.options.preview_auth.as_deref() {
-            Some("qr") => Phase::Method,
+            Some("qr") => Phase::Qr,
+            Some("phone") => Phase::Phone,
             Some("code") | Some("error") | Some("email-code") => Phase::Code,
             Some("password") => Phase::Password,
             Some("email") => Phase::Email,
+            _ if self.state.auth().switching_to_phone() => Phase::Starting,
             _ => phase(self.tg.is_some(), self.state.auth().state()),
         };
 
@@ -101,10 +105,14 @@ impl App {
                     );
                 }
             }
-            Phase::Method => {
+            Phase::Qr => {
                 ui.heading(tr("Sign in to Telegram"));
-                if let Ok(code) = qrcode::QrCode::new(self.qr.as_bytes())
-                    && !self.qr.is_empty()
+                let link = match self.state.auth().state() {
+                    AuthorizationState::Confirmation(link) => link.as_str(),
+                    _ => "tg://login?token=DEMO",
+                };
+                if !link.is_empty()
+                    && let Ok(code) = qrcode::QrCode::new(link.as_bytes())
                 {
                     let size = ui.available_width().min(240.);
                     let width = code.width();
@@ -133,8 +141,12 @@ impl App {
                 }
                 ui.label(tr("Telegram → Settings → Devices → Link Desktop Device"));
                 ui.add_space(12.);
-                ui.separator();
-                ui.label(tr("Or sign in with your phone"));
+                if ui.button(tr("Sign in with phone number")).clicked() {
+                    self.submit_auth(AuthRequest::CancelQr);
+                }
+            }
+            Phase::Phone => {
+                ui.heading(tr("Sign in to Telegram"));
                 let response = ui.add(
                     egui::TextEdit::singleline(&mut self.phone)
                         .margin(egui::vec2(12., 10.))
@@ -144,17 +156,19 @@ impl App {
                 if changed {
                     response.request_focus();
                 }
-                if design::primary(ui, tr("Continue with phone")).clicked() || enter {
+                let submit = enter && (response.has_focus() || response.lost_focus());
+                if design::primary(ui, tr("Continue with phone")).clicked() || submit {
                     if self.phone.starts_with('+')
                         && self.phone.chars().filter(char::is_ascii_digit).count() >= 7
                     {
-                        self.execute(crate::application::commands::AppCommand::Authenticate(
-                            AuthRequest::Phone(self.phone.clone()),
-                        ));
+                        self.submit_auth(AuthRequest::Phone(self.phone.clone()));
                     } else {
                         self.auth_error =
                             tr("Enter a phone number including the country code, for example +44…");
                     }
+                }
+                if ui.button(tr("Sign in with QR code")).clicked() {
+                    self.submit_auth(AuthRequest::Qr);
                 }
             }
             Phase::Code => {
@@ -176,7 +190,8 @@ impl App {
                 if changed {
                     response.request_focus();
                 }
-                if design::primary(ui, tr("Verify code")).clicked() || enter {
+                let submit = enter && (response.has_focus() || response.lost_focus());
+                if design::primary(ui, tr("Verify code")).clicked() || submit {
                     let email = self.state.auth().state().email_code();
                     self.execute(crate::application::commands::AppCommand::Authenticate(
                         if email {
@@ -206,6 +221,9 @@ impl App {
                             AuthRequest::Resend,
                         ));
                     }
+                }
+                if ui.button(tr("Sign in with QR code")).clicked() {
+                    self.submit_auth(AuthRequest::Qr);
                 }
             }
             Phase::Password => {
@@ -261,7 +279,12 @@ impl App {
         }
         ui.add_space(18.);
         ui.weak(tr("Listening does not announce you online."));
-        if self.tg.is_some() && !pending && ui.button(tr("Start over")).clicked() {
+        if self.tg.is_some()
+            && !pending
+            && !matches!(current, Phase::Phone | Phase::Qr | Phase::Code)
+            && *self.state.auth().state() != AuthorizationState::Closing
+            && ui.button(tr("Start over")).clicked()
+        {
             self.execute(crate::application::commands::AppCommand::Authenticate(
                 AuthRequest::Close,
             ));

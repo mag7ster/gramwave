@@ -271,7 +271,7 @@ impl App {
                                 std::time::Instant::now() + std::time::Duration::from_secs(timeout),
                             )
                         }
-                        AuthorizationState::Confirmation(link) => self.qr = link,
+                        AuthorizationState::Confirmation(_) => self.code.clear(),
                         AuthorizationState::Ready => {
                             if let Some(chat) = self.opened_chat {
                                 self.library_command(
@@ -330,6 +330,7 @@ impl App {
                         server.stop();
                     }
                     self.tg = None;
+                    self.updates = None;
                     self.cache = Default::default();
                     self.stream_base.clear();
                     self.server.take();

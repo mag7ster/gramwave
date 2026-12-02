@@ -27,6 +27,18 @@ mod regression {
             &json!({"@type":"setOption","name":"unknown","value":{"value":false}})
         ));
     }
+
+    #[tokio::test]
+    async fn cancelling_qr_uses_tdlib_logout() {
+        let telegram = Telegram::mock_rpc(|request| {
+            assert_eq!(request["@type"], "logOut");
+            json!({"@type": "ok"})
+        });
+        telegram
+            .authenticate(AuthRequest::CancelQr, &CancellationToken::new())
+            .await
+            .unwrap();
+    }
 }
 
 #[cfg(all(test, feature = "telegram", feature = "native-tests"))]

@@ -6,6 +6,8 @@ use crate::{
 pub struct AuthCore {
     pub(crate) state: AuthorizationState,
     pub(crate) active: Option<Operation>,
+    pub(crate) prefer_phone: bool,
+    pub(crate) qr_cancel_state: Option<AuthorizationState>,
     generation: u64,
 }
 impl AuthCore {
@@ -14,6 +16,9 @@ impl AuthCore {
     }
     pub fn running(&self) -> bool {
         self.active.is_some()
+    }
+    pub fn switching_to_phone(&self) -> bool {
+        self.qr_cancel_state.is_some()
     }
     pub(crate) fn begin(&mut self) -> Option<Operation> {
         if self.running() {

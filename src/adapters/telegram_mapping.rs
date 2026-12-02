@@ -221,6 +221,7 @@ pub(crate) fn auth_state(v: &serde_json::Value) -> AuthState {
         }
         "authorizationStateWaitEmailAddress" => AuthState::Email,
         "authorizationStateReady" => AuthState::Ready,
+        "authorizationStateLoggingOut" | "authorizationStateClosing" => AuthState::Closing,
         "authorizationStateClosed" => AuthState::Closed,
         _ => AuthState::Starting,
     }

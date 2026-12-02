@@ -220,11 +220,152 @@ fn removing_old_file_cannot_remove_a_new_copy_of_the_same_message() {
     assert!(core.offline().removing.is_empty());
 }
 #[test]
+fn phone_number_is_only_sent_when_telegram_is_waiting_for_it() {
+    use crate::telegram::{AuthRequest, AuthorizationState};
+
+    let mut core = AppCore::new(State::default());
+    core.event(AppEvent::Authorization(AuthorizationState::Confirmation(
+        "tg://login?token=TEST".into(),
+    )));
+    let phone = || AppCommand::Authenticate(AuthRequest::Phone("+15555550123".into()));
+    assert!(core.command(phone()).is_empty());
+
+    let effects = core.command(AppCommand::Authenticate(AuthRequest::CancelQr));
+    let [
+        Effect::Authenticate {
+            request: AuthRequest::CancelQr,
+            operation,
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("QR cancellation must be sent to Telegram");
+    };
+    let request = operation.key();
+    core.event(AppEvent::Authenticated {
+        request,
+        result: Ok(()),
+    });
+    assert!(core.auth().switching_to_phone());
+    assert!(core.command(phone()).is_empty());
+    assert!(
+        core.command(AppCommand::Authenticate(AuthRequest::CancelQr))
+            .is_empty()
+    );
+    core.event(AppEvent::Authorization(AuthorizationState::Closing));
+    let effects = core.event(AppEvent::Authorization(AuthorizationState::Closed));
+    assert!(matches!(
+        effects.as_slice(),
+        [
+            Effect::AuthorizationChanged(AuthorizationState::Closed),
+            Effect::Disconnect,
+            Effect::Connect,
+            ..
+        ]
+    ));
+    assert!(core.command(phone()).is_empty());
+    core.event(AppEvent::Authorization(AuthorizationState::Parameters));
+    let effects = core.event(AppEvent::Authorization(AuthorizationState::Phone));
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::AuthorizationChanged(AuthorizationState::Phone)]
+    ));
+    let effects = core.command(phone());
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Authenticate {
+            request: AuthRequest::Phone(_),
+            ..
+        }]
+    ));
+    assert!(
+        core.event(AppEvent::Authenticated {
+            request,
+            result: Err(AppError::Cancelled),
+        })
+        .is_empty()
+    );
+    assert!(core.auth().running());
+}
+
+#[test]
+fn rejected_qr_cancellation_restores_the_latest_auth_step() {
+    use crate::telegram::{AuthRequest, AuthorizationState};
+
+    let mut core = AppCore::new(State::default());
+    let original = AuthorizationState::Confirmation("original".into());
+    let refreshed = AuthorizationState::Confirmation("refreshed".into());
+    core.event(AppEvent::Authorization(original));
+    let effects = core.command(AppCommand::Authenticate(AuthRequest::CancelQr));
+    let [Effect::Authenticate { operation, .. }] = effects.as_slice() else {
+        panic!("expected QR cancellation");
+    };
+    core.event(AppEvent::Authorization(refreshed.clone()));
+    let effects = core.event(AppEvent::Authenticated {
+        request: operation.key(),
+        result: Err(AppError::Unavailable("Telegram")),
+    });
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::AuthorizationChanged(state), Effect::AuthenticationFinished(Err(_))]
+            if state == &refreshed
+    ));
+    assert_eq!(core.auth().state(), &refreshed);
+    assert!(!core.auth().running());
+    assert!(!core.auth().switching_to_phone());
+}
+
+#[test]
+fn qr_can_be_requested_again_from_the_phone_form() {
+    use crate::telegram::{AuthRequest, AuthorizationState};
+
+    let mut core = AppCore::new(State::default());
+    core.event(AppEvent::Authorization(AuthorizationState::Confirmation(
+        "tg://login?token=TEST".into(),
+    )));
+    core.command(AppCommand::Authenticate(AuthRequest::CancelQr));
+    core.event(AppEvent::Authorization(AuthorizationState::Closed));
+    core.event(AppEvent::Authorization(AuthorizationState::Phone));
+    assert!(matches!(
+        core.command(AppCommand::Authenticate(AuthRequest::Qr))
+            .as_slice(),
+        [Effect::Authenticate {
+            request: AuthRequest::Qr,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn verification_code_can_be_abandoned_for_qr_sign_in() {
+    for email in [false, true] {
+        let mut core = AppCore::new(State::default());
+        core.event(AppEvent::Authorization(AuthorizationState::Code {
+            email,
+            delivery: String::new(),
+            next: false,
+            timeout: 0,
+        }));
+        assert!(matches!(
+            core.command(AppCommand::Authenticate(AuthRequest::Qr))
+                .as_slice(),
+            [Effect::Authenticate {
+                request: AuthRequest::Qr,
+                ..
+            }]
+        ));
+        let confirmation = AuthorizationState::Confirmation("tg://login?token=TEST".into());
+        core.event(AppEvent::Authorization(confirmation.clone()));
+        assert_eq!(core.auth().state(), &confirmation);
+        assert!(!core.auth().running());
+    }
+}
+
+#[test]
 fn repeated_ready_is_idempotent_and_old_auth_result_is_ignored() {
     let mut core = AppCore::new(State::default());
     core.command(AppCommand::SavePlaylist(42, [true, false, false]));
     let old = core
-        .command(AppCommand::Authenticate(crate::telegram::AuthRequest::Qr))
+        .event(AppEvent::Authorization(AuthorizationState::Phone))
         .into_iter()
         .find_map(|e| match e {
             Effect::Authenticate { operation, .. } => Some(operation.key()),
