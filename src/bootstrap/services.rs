@@ -26,7 +26,7 @@ impl Services {
         let root = if options.demo {
             PathBuf::new()
         } else {
-            data_root()
+            data_root()?
         };
         Self::open(
             root,
@@ -102,13 +102,21 @@ impl Services {
         })
     }
 }
-fn data_root() -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
+#[cfg(target_os = "linux")]
+fn data_root() -> Result<PathBuf, String> {
+    Ok(std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/share")
         })
-        .join(APP_ID)
+        .join(APP_ID))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn data_root() -> Result<PathBuf, String> {
+    directories::BaseDirs::new()
+        .map(|dirs| dirs.data_local_dir().join(APP_ID))
+        .ok_or_else(|| crate::tr("Cannot locate the user data directory"))
 }
 
 pub(crate) struct Connection {

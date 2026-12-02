@@ -1,0 +1,77 @@
+name: Native ports
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
+jobs:
+  native:
+    name: Native (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            features: audio,webm-emoji,telegram,vulkan
+          - name: macos-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            features: audio,webm-emoji,telegram
+          - name: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            arch: x64
+            features: audio,webm-emoji,telegram,dx12
+          - name: windows-arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            arch: arm64
+            features: audio,webm-emoji,telegram,dx12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: rustup target add --toolchain stable ${{ matrix.target }}
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake pkg-config \
+            libasound2-dev libwayland-dev libssl3t64 zlib1g libc++1-18
+          bash scripts/ci-tdlib.sh linux-aarch64
+      - if: runner.os == 'macOS'
+        run: |
+          echo 'MACOSX_DEPLOYMENT_TARGET=15.0' >> "$GITHUB_ENV"
+          brew list --versions openssl@3 || brew install openssl@3
+          bash scripts/ci-tdlib.sh macos-aarch64
+      - if: runner.os == 'Windows'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/gramwave-tdlib
+          key: tdlib-static-${{ matrix.runner }}-${{ matrix.target }}-${{ hashFiles('scripts/windows-tdlib.ps1') }}
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
+          scripts/windows-tdlib.ps1 -Architecture ${{ matrix.arch }}
+      - run: cargo +stable clippy --workspace --locked --target ${{ matrix.target }} --all-targets --no-default-features --features ${{ matrix.features }} -- -D warnings
+      - run: cargo +stable test --workspace --locked --target ${{ matrix.target }} --no-default-features --features ${{ matrix.features }}
+      - run: cargo +stable test --locked --target ${{ matrix.target }} --no-default-features --features ${{ matrix.features }},native-tests --lib -- --test-threads=1

@@ -873,3 +873,22 @@ impl TelegramGateway for Telegram {
         })
     }
 }
+
+#[cfg(all(test, feature = "telegram"))]
+#[test]
+fn linked_tdlib_reports_expected_version() {
+    use std::ffi::{CStr, c_char};
+
+    unsafe extern "C" {
+        fn td_execute(request: *const c_char) -> *const c_char;
+    }
+    // TDLib owns the result and keeps it valid until the next call on this thread.
+    let response = unsafe {
+        let response = td_execute(c"{\"@type\":\"getOption\",\"name\":\"version\"}".as_ptr());
+        assert!(!response.is_null());
+        CStr::from_ptr(response)
+    };
+    let version: serde_json::Value = serde_json::from_slice(response.to_bytes()).unwrap();
+    assert_eq!(version["value"], "1.8.61");
+    assert!(tdlib_rs::create_client() > 0);
+}

@@ -17,6 +17,10 @@ pub mod streaming;
 pub(crate) mod system;
 pub mod telegram;
 pub(crate) mod telegram_mapping;
+#[cfg(target_os = "linux")]
+pub(crate) mod tray;
+#[cfg(not(target_os = "linux"))]
+#[path = "tray_desktop.rs"]
 pub(crate) mod tray;
 #[cfg(target_os = "linux")]
 pub(crate) mod window_activation;

@@ -325,6 +325,13 @@ pub fn run_cli() -> Option<ExitCode> {
         Ok(options) => options,
         Err(error) => return Some(output::parse_error(json, error)),
     };
+    if !cfg!(target_os = "linux") {
+        return Some(output::print(
+            json,
+            None,
+            Reply::failure(tr("--ctl is available on Linux")),
+        ));
+    }
     let request = match parse(options.ctl.as_deref().unwrap_or_default()) {
         Ok(request) => request,
         Err(error) => return Some(output::parse_error(json, &error)),

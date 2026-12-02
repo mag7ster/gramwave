@@ -334,16 +334,34 @@ impl OfflineStorage for FileStorage {
                 )));
             }
             destination.sync_all().await.map_err(storage)?;
+            #[cfg(unix)]
             let directory = std::fs::File::open(&self.root).map_err(storage)?;
             if cancel.is_cancelled() {
                 return Err(AppError::Cancelled);
             }
             let path = temp.path().with_extension("media");
-            temp.persist_noclobber(&path)
-                .map_err(|e| AppError::Storage(e.to_string()))?;
-            if let Err(error) = directory.sync_all() {
-                let _ = std::fs::remove_file(&path);
-                return Err(storage(error));
+            #[cfg(unix)]
+            {
+                temp.persist_noclobber(&path)
+                    .map_err(|e| AppError::Storage(e.to_string()))?;
+                if let Err(error) = directory.sync_all() {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(storage(error));
+                }
+            }
+            #[cfg(windows)]
+            {
+                drop(destination);
+                use std::os::windows::ffi::OsStrExt;
+                use windows_sys::Win32::Storage::FileSystem::{
+                    MOVEFILE_WRITE_THROUGH, MoveFileExW,
+                };
+                let from: Vec<_> = temp.path().as_os_str().encode_wide().chain([0]).collect();
+                let to: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+                // Both paths are NUL-terminated and in the same directory.
+                if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+                    return Err(storage(std::io::Error::last_os_error()));
+                }
             }
             Ok(path.to_string_lossy().into())
         })

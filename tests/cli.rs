@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::process::{Command, Output};
 
 fn run(args: &[&str]) -> Output {

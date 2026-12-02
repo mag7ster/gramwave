@@ -41,10 +41,11 @@ fn telegram_credentials() -> String {
 #[cfg(feature = "telegram")]
 fn telegram() {
     println!("cargo:rerun-if-env-changed=GRAMWAVE_TDLIB_DIR");
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
     let local = std::env::var_os("GRAMWAVE_TDLIB_DIR").map(std::path::PathBuf::from);
     assert!(
-        local.is_some() || cfg!(feature = "download-tdlib"),
-        "Set GRAMWAVE_TDLIB_DIR to a prefix containing lib/libtdjson.so.1.8.61"
+        local.is_some() || (os != "windows" && cfg!(feature = "download-tdlib")),
+        "Set GRAMWAVE_TDLIB_DIR to the target platform's TDLib 1.8.61 installation prefix"
     );
     let lib = local
         .as_ref()
@@ -52,7 +53,42 @@ fn telegram() {
         .unwrap_or_else(|| {
             std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("tdlib/lib")
         });
-    let tdjson = lib.join("libtdjson.so.1.8.61");
+    println!("cargo:rustc-link-search=native={}", lib.display());
+    if os == "windows" {
+        for name in [
+            "tdjson_static",
+            "tdjson_private",
+            "tdclient",
+            "tdcore",
+            "tdapi",
+            "tdmtproto",
+            "tdnet",
+            "tddb",
+            "tdactor",
+            "tdsqlite",
+            "tde2e",
+            "tdutils",
+            "libssl",
+            "libcrypto",
+            "zlib",
+        ] {
+            let path = lib.join(format!("{name}.lib"));
+            assert!(path.is_file(), "TDLib library missing: {}", path.display());
+            println!("cargo:rerun-if-changed={}", path.display());
+            println!("cargo:rustc-link-lib=static:-bundle={name}");
+        }
+        for name in [
+            "ws2_32", "psapi", "normaliz", "crypt32", "advapi32", "user32", "bcrypt", "iphlpapi",
+        ] {
+            println!("cargo:rustc-link-lib={name}");
+        }
+        return;
+    }
+    let tdjson = lib.join(match os.as_str() {
+        "linux" => "libtdjson.so.1.8.61",
+        "macos" => "libtdjson.1.8.61.dylib",
+        _ => panic!("Unsupported TDLib target OS: {os}"),
+    });
     #[cfg(feature = "download-tdlib")]
     if local.is_none() && !tdjson.is_file() {
         tdlib_rs::build::build(None);
@@ -62,9 +98,12 @@ fn telegram() {
         "TDLib library not found at {}",
         tdjson.display()
     );
-    println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=dylib=tdjson");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib.display());
+    if os == "macos" {
+        println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+        return;
+    }
     println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/lib");
     println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
     let base = std::env::var_os("XDG_DATA_HOME")

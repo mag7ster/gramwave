@@ -30,6 +30,7 @@ impl ProcessIdentity {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn stats(pid: u32) -> io::Result<(u64, char)> {
     let contents = std::fs::read(format!("/proc/{pid}/stat"))?;
     // The process name can contain parentheses and spaces.
@@ -41,4 +42,9 @@ fn stats(pid: u32) -> io::Result<(u64, char)> {
         Some((start_time, state))
     })();
     fields.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid process stat"))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stats(_: u32) -> io::Result<(u64, char)> {
+    Err(io::ErrorKind::Unsupported.into())
 }
