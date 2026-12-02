@@ -105,8 +105,9 @@ SQLite, TDLib receiving and audio output have dedicated owner threads. Telegram'
 transport uses oneshot responses, a 60-second RPC deadline and short receive
 intervals. Dropping or cancelling a future removes its registry entry immediately;
 late replies are discarded. Gateway requests/updates and auth operations are typed.
-JSON and the C API stay in adapters; tdlib-rs 1.4.0 remains pinned and supplies API
-types. A closed allowlist preserves read-only behavior and online=false.
+JSON and the C API stay in adapters. The download-tdlib feature uses tdlib-rs
+1.4.0 in the build script to fetch TDLib. A closed allowlist preserves
+read-only behavior and online=false.
 
 The `audio` feature uses Symphonia for audio decoding, libopus for Opus,
 and Rodio over CPAL for output. Decoder workers read network data, resample
