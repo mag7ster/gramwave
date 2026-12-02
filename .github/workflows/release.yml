@@ -27,8 +27,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.event_name == 'push' && 'publish-release' || format('check-release-{0}', github.run_id) }}
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'push' && 'publish-release' || format('check-release-{0}-{1}', github.ref, inputs.macos_only) }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   source:
