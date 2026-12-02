@@ -855,6 +855,7 @@ mod tests {
         assert!(app.reopen_token.take().is_none());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn tray_toggle_without_a_wayland_activation_path_hides_immediately() {
         let mut app = App::new_at(std::path::PathBuf::new(), true);
