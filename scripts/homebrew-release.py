@@ -46,8 +46,25 @@ def check_source(tag):
         raise SystemExit(f"Cargo.toml does not match {tag}")
     if os.environ["GITHUB_EVENT_NAME"] == "push" and commit != output("git", "rev-parse", "HEAD"):
         raise SystemExit(f"{tag} moved after the workflow was triggered")
+    emit_source(tag, commit)
+
+
+def check_candidate(ref):
+    if not re.fullmatch(r"[a-f0-9]{40}", ref):
+        raise SystemExit("Candidate must be a full commit SHA")
+    if ref != output("git", "rev-parse", "HEAD"):
+        run("git", "merge-base", "--is-ancestor", ref, "origin/main")
+    manifest = tomllib.loads(output("git", "show", f"{ref}:Cargo.toml"))
+    tag = f"v{manifest['package']['version']}"
+    version(tag)
+    emit_source(tag, ref)
+
+
+def emit_source(tag, commit):
+    tap_base = output("git", "ls-remote", "--exit-code", f"https://github.com/{TAP}.git",
+                      "refs/heads/main").split()[0]
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as target:
-        print(f"tag={tag}\ncommit={commit}", file=target)
+        print(f"tag={tag}\ncommit={commit}\ntap={tap_base}", file=target)
 
 
 def tap_git(tap, *args):
@@ -75,6 +92,8 @@ def replace_line(pattern, replacement, formula):
 def prepare(tag, work, tap, dist):
     work.mkdir(exist_ok=True)
     clone_tap(tap)
+    if base := os.environ.get("TAP_BASE"):
+        tap_git(tap, "checkout", "-B", "main", base)
     formula_path = tap / FORMULA
     formula = formula_path.read_text()
     published = ARCHIVE_URL.search(formula)
@@ -87,7 +106,9 @@ def prepare(tag, work, tap, dist):
 
     dist.mkdir()
     (dist / "base").write_text(tap_git(tap, "rev-parse", "HEAD") + "\n")
-    archive_url = f"{SOURCE_URL}/archive/refs/tags/{tag}.tar.gz"
+    candidate = os.environ.get("CANDIDATE_COMMIT")
+    archive_url = (f"{SOURCE_URL}/archive/{candidate}.tar.gz" if candidate else
+                   f"{SOURCE_URL}/archive/refs/tags/{tag}.tar.gz")
     archive = work / "source.tar.gz"
     run("curl", "--fail", "--silent", "--show-error", "--location", "--retry", "3",
         "--output", str(archive), archive_url)
@@ -96,10 +117,70 @@ def prepare(tag, work, tap, dist):
         formula = re.sub(r"^  revision [0-9]+\n", "", formula, flags=re.M)
     formula = replace_line(r'^  url "[^"]+"$', f'  url "{archive_url}"', formula)
     formula = replace_line(r'^  sha256 "[a-f0-9]{64}"$', f'  sha256 "{digest(archive)}"', formula)
+    if candidate:
+        formula = replace_line(r'^  sha256 "([a-f0-9]{64})"$',
+                               rf'  version "{tag[1:]}"\n  sha256 "\1"', formula)
     formula_path.write_text(formula)
+
+    dependency = tap / "Formula/gramwave-tdlib.rb"
+    tdlib = dependency.read_text()
+    if not re.search(r"^    sha256 .*, arm64_linux:", tdlib, re.M):
+        tdlib = re.sub(r"^  bottle do\n.*?^  end\n", "", tdlib, flags=re.M | re.S)
+        tdlib, count = re.subn(r"^  revision ([0-9]+)$",
+                              lambda match: f"  revision {int(match[1]) + 1}", tdlib, flags=re.M)
+        if not count:
+            tdlib = tdlib.replace('  license "BSL-1.0"\n', '  license "BSL-1.0"\n  revision 1\n')
+        dependency.write_text(tdlib)
     commit_formulae(tap, tag)
     shutil.copyfile(Path(__file__).with_name("homebrew-bottle.sh"), work / "homebrew-bottle.sh")
 
+
+
+def merge_bottles(inputs, dist):
+    arches = ("x86_64_linux", "arm64_linux")
+    sources = [inputs / f"homebrew-{arch}" for arch in arches]
+    for source in sources:
+        subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=source, check=True)
+    dist.mkdir()
+    (dist / "Formula").mkdir()
+    bases = {(source / "base").read_text() for source in sources}
+    if len(bases) != 1:
+        raise SystemExit("The Linux builds used different tap snapshots")
+    (dist / "base").write_text(bases.pop())
+    for name in ("gramwave", "gramwave-tdlib"):
+        paths = [source / "Formula" / f"{name}.rb" for source in sources]
+        if name == "gramwave-tdlib" and not any(path.exists() for path in paths):
+            continue
+        bodies = []
+        rows = []
+        for arch, source, path in zip(arches, sources, paths, strict=True):
+            formula = path.read_text()
+            pattern = rf"^    sha256 .*, {arch}: .*$"
+            row = re.findall(pattern, formula, flags=re.M)
+            if len(row) != 1:
+                raise SystemExit(f"Expected one {name} bottle for {arch}")
+            rows.extend(row)
+            bodies.append(re.sub(pattern, "    BOTTLE_CHECKSUM", formula, flags=re.M))
+            assets = list(source.glob(f"{name}-*.{arch}.bottle*.tar.gz"))
+            if name == "gramwave":
+                assets = [asset for asset in assets if not asset.name.startswith("gramwave-tdlib-")]
+            if len(assets) != 1:
+                raise SystemExit(f"Expected one {name} bottle asset for {arch}")
+            shutil.copyfile(assets[0], dist / assets[0].name)
+        if bodies[0] != bodies[1]:
+            raise SystemExit(f"Cannot merge different {name} formulae")
+        (dist / "Formula" / f"{name}.rb").write_text(
+            bodies[0].replace("    BOTTLE_CHECKSUM", "\n".join(rows))
+        )
+    write_checksums(dist)
+
+
+def write_checksums(dist):
+    files = sorted(path for path in dist.iterdir()
+                   if path.name.endswith((".bottle.tar.gz", ".dmg", ".exe")))
+    with (dist / "SHA256SUMS").open("w") as sums:
+        for path in files:
+            print(f"{digest(path)}  {path.name}", file=sums)
 
 def stage(tag, tap, dist):
     subprocess.run(["sha256sum", "--check", "SHA256SUMS"], cwd=dist, check=True)
@@ -150,6 +231,9 @@ def release(tag, dist):
 
 def main():
     command, tag = sys.argv[1:]
+    if command == "candidate":
+        check_candidate(tag)
+        return
     version(tag)
     if command == "source":
         check_source(tag)
@@ -157,7 +241,9 @@ def main():
 
     work = Path(os.environ["WORK"])
     tap, dist = work / "tap", work / "dist"
-    if command == "prepare":
+    if command == "merge":
+        merge_bottles(work / "inputs", dist)
+    elif command == "prepare":
         prepare(tag, work, tap, dist)
     elif command == "stage":
         stage(tag, tap, dist)
