@@ -8,7 +8,11 @@ on:
       tag:
         description: Existing source tag to build without publishing
         type: string
-        required: true
+        required: false
+      commit:
+        description: Full commit SHA on main or the selected branch tip to build without publishing
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -19,12 +23,13 @@ concurrency:
 
 jobs:
   source:
-    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' || github.ref_type == 'branch'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.source.outputs.tag }}
       commit: ${{ steps.source.outputs.commit }}
+      tap: ${{ steps.source.outputs.tap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -33,8 +38,17 @@ jobs:
       - name: Resolve and validate source tag
         id: source
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: python3 scripts/homebrew-release.py source "$TAG"
+          TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
+          CANDIDATE_COMMIT: ${{ inputs.commit }}
+        run: |
+          if [[ -n "$CANDIDATE_COMMIT" && -z "$TAG" ]]; then
+            python3 scripts/homebrew-release.py candidate "$CANDIDATE_COMMIT"
+          elif [[ -n "$TAG" && -z "$CANDIDATE_COMMIT" ]]; then
+            python3 scripts/homebrew-release.py source "$TAG"
+          else
+            echo "Supply exactly one tag or commit"
+            exit 1
+          fi
 
   ci:
     needs: source
@@ -43,16 +57,24 @@ jobs:
       ref: ${{ needs.source.outputs.commit }}
 
   homebrew:
-    name: Homebrew Linux x86_64
+    name: Homebrew (${{ matrix.arch }})
     needs: [source, ci]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64_linux
+            runner: ubuntu-24.04
+            platform: linux/amd64
+          - arch: arm64_linux
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
     timeout-minutes: 90
     environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
     env:
       TAG: ${{ needs.source.outputs.tag }}
       BREW_IMAGE: ghcr.io/homebrew/brew:7.0.16@sha256:af4248b6688e954119fc2f61fbd8a26ea85d309df91ac065913d423c57a04549
-    outputs:
-      artifact: ${{ steps.artifact.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -60,6 +82,8 @@ jobs:
       - run: echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
       - name: Prepare formula
         env:
+          TAP_BASE: ${{ needs.source.outputs.tap }}
+          CANDIDATE_COMMIT: ${{ inputs.commit }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           python3 scripts/homebrew-release.py prepare "$TAG"
@@ -76,31 +100,58 @@ jobs:
           fi
           : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
           printf '%s\n' "$TELEGRAM_CONFIG" |
-            docker run --rm -i --platform linux/amd64 \
+            docker run --rm -i --platform ${{ matrix.platform }} \
               -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
-              "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh build "$TAG"
+              "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }}
       - name: Verify fresh installation
         run: |
-          docker run --rm --platform linux/amd64 \
+          docker run --rm --platform ${{ matrix.platform }} \
             -v "$WORK:/work:ro" -v "$WORK/dist:/dist:ro" \
-            "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh verify "$TAG"
+            "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
       - name: Record checksums
         working-directory: ${{ env.WORK }}/dist
         run: |
           sudo chown "$(id -u):$(id -g)" .
           sha256sum -- *.bottle.tar.gz > SHA256SUMS
       - name: Store verified bottles and formulae
-        id: artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: homebrew-linux-x86_64-${{ github.run_attempt }}
+          name: homebrew-${{ matrix.arch }}
+          overwrite: true
           path: ${{ env.WORK }}/dist/
+          if-no-files-found: error
+          compression-level: 0
+
+  assemble:
+    needs: [source, homebrew]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact: ${{ steps.artifact.outputs.artifact-id }}
+    env:
+      WORK: ${{ runner.temp }}/gramwave-release
+      TAG: ${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: homebrew-*
+          path: ${{ env.WORK }}/inputs
+      - run: python3 scripts/homebrew-release.py merge "$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: artifact
+        with:
+          name: verified-release
+          path: ${{ env.WORK }}/dist/
+          overwrite: true
           if-no-files-found: error
           compression-level: 0
 
   publish:
     if: github.event_name == 'push'
-    needs: [source, homebrew]
+    needs: [source, assemble]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: release-publish
@@ -115,7 +166,7 @@ jobs:
       - run: echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          artifact-ids: ${{ needs.homebrew.outputs.artifact }}
+          artifact-ids: ${{ needs.assemble.outputs.artifact }}
           path: ${{ env.WORK }}/dist
       - name: Check tap before publishing
         env:

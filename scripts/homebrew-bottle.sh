@@ -3,6 +3,12 @@ set -euo pipefail
 
 mode=$1
 tag=$2
+arch=$3
+case "$arch" in
+  x86_64_linux) test "$(uname -m)" = x86_64 ;;
+  arm64_linux) test "$(uname -m)" = aarch64 ;;
+  *) exit 2 ;;
+esac
 tap_name=mag7ster/gramwave
 export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_MAKE_JOBS=4
 test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
@@ -31,7 +37,7 @@ if [[ "$mode" == build ]]; then
       metadata=("$name"--*.bottle.json)
       test "${#metadata[@]}" -eq 1
       brew bottle --merge --write --no-commit "${metadata[0]}"
-      bottle=$(jq -e 'to_entries | if length == 1 then .[0].value.bottle.tags.x86_64_linux else error("expected one bottle") end' "${metadata[0]}")
+      bottle=$(jq -e --arg arch "$arch" 'to_entries | if length == 1 then .[0].value.bottle.tags[$arch] else error("expected one bottle") end' "${metadata[0]}")
       local_name=$(jq -er '.local_filename' <<< "$bottle")
       asset_name=$(jq -er '.filename' <<< "$bottle")
       hash=$(jq -er '.sha256' <<< "$bottle")
