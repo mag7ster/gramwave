@@ -19,7 +19,11 @@ fn jpeg_png_webp_decode_through_real_egui_loader() {
         let mut bytes = std::io::Cursor::new(Vec::new());
         image.write_to(&mut bytes, format).unwrap();
         std::fs::write(&path, bytes.into_inner()).unwrap();
-        let uri = format!("file://{}", path.display());
+        let uri = if cfg!(windows) {
+            format!("file:///{}", path.display())
+        } else {
+            format!("file://{}", path.display())
+        };
         let mut ready = false;
         for _ in 0..100 {
             match ctx.try_load_image(&uri, egui::load::SizeHint::Scale(1_f32.into())) {

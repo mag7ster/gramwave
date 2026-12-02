@@ -2,12 +2,17 @@ name: Native ports
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
   workflow_call:
     inputs:
       ref:
         type: string
         required: true
+
+concurrency:
+  group: ${{ format('gramwave-ports-{0}', github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ env:
 
 jobs:
   native:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     name: Native (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
