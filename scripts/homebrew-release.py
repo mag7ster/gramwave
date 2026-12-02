@@ -131,7 +131,7 @@ def prepare(tag, work, tap, dist):
 
     dependency = tap / "Formula/gramwave-tdlib.rb"
     tdlib = dependency.read_text()
-    if not re.search(r"^    sha256 .*, arm64_linux:", tdlib, re.M):
+    if not re.search(r"^    sha256[ \t]+(?:cellar:[^\n]+,[ \t]+)?arm64_linux:", tdlib, re.M):
         tdlib = re.sub(r"^  bottle do\n.*?^  end\n", "", tdlib, flags=re.M | re.S)
         tdlib, count = re.subn(r"^  revision ([0-9]+)$",
                               lambda match: f"  revision {int(match[1]) + 1}", tdlib, flags=re.M)
@@ -165,7 +165,7 @@ def merge_bottles(inputs, dist):
         rows = []
         for (arch, source), path in zip(targets, paths, strict=True):
             formula = path.read_text()
-            pattern = rf"^    sha256 .*, {arch}: .*$"
+            pattern = rf"^    sha256[ \t]+(?:cellar:[^\n]+,[ \t]+)?{arch}:[ \t]+.*$"
             row = re.findall(pattern, formula, flags=re.M)
             if len(row) != 1:
                 raise SystemExit(f"Expected one {name} bottle for {arch}")

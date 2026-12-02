@@ -136,7 +136,7 @@ jobs:
 
   homebrew-macos:
     name: Homebrew (arm64_sequoia)
-    needs: [source, ports]
+    needs: source
     runs-on: macos-15
     timeout-minutes: 90
     environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
