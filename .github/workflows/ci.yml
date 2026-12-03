@@ -42,6 +42,8 @@ jobs:
         run: |
           bash -n scripts/prepare-homebrew.sh
           bash -n scripts/homebrew-bottle.sh
+      - name: Check Windows TDLib build presets
+        run: cmake --list-presets=all -S packaging/windows-tdlib
       - name: Test release assembly and publication
         run: python3 -B -m unittest discover -s scripts/tests
 

@@ -311,7 +311,8 @@ tap snapshot. The Linux jobs build and pour bottles in clean containers. The
 macOS 15 job reinstalls its bottle to check linkage and the bundled app.
 Homebrew merges the verified bottle metadata before GitHub publishes the
 pre-release. Promotion reuses the saved packages and updates the tap.
-Windows jobs verify each standalone GUI executable's CPU type and DLL
+The Windows TDLib build uses the vcpkg manifest and CMake presets in
+`packaging/windows-tdlib`. Windows jobs verify each standalone GUI executable's CPU type and DLL
 imports and run it without the build toolchain on PATH. The manual release
 workflow can rehearse a tag or a full commit SHA before publication. See the [tap's release instructions](https://github.com/mag7ster/homebrew-gramwave#publish-a-release)
 for setup and recovery.

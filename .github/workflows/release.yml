@@ -157,43 +157,38 @@ jobs:
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           mkdir "$WORK/dist"
           if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
-      - name: Build bottles in the pinned Homebrew container
-        if: runner.os == 'Linux'
+      - name: Prepare Telegram build credentials
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
           TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
-        shell: bash
         run: |
-          set -u
           if [[ "$DRY_RUN" == true ]]; then
             TELEGRAM_CONFIG=$(printf '1\n%032d' 0)
           fi
           : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
-          printf '%s\n' "$TELEGRAM_CONFIG" |
-            docker run --rm -i --platform ${{ matrix.platform }} \
-              -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
-              "$BREW_IMAGE" /bin/bash /repo/scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }}
+          umask 077
+          printf '%s\n' "$TELEGRAM_CONFIG" > "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Build bottles in the pinned Homebrew container
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -i --platform ${{ matrix.platform }} \
+            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist" \
+            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Build the macOS bottle
+        if: runner.os == 'macOS'
+        run: bash scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Remove Telegram build credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gramwave-telegram.conf"
       - name: Verify installation in a fresh container
         if: runner.os == 'Linux'
         run: |
           docker run --rm --platform ${{ matrix.platform }} \
-            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$WORK/dist:/dist:ro" \
-            "$BREW_IMAGE" /bin/bash /repo/scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
-      - name: Build the macOS bottle
-        if: runner.os == 'macOS'
-        env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
-        run: |
-          if [[ "$DRY_RUN" == true ]]; then
-            TELEGRAM_CONFIG=$(printf '1\n%032d' 0)
-          fi
-          : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
-          printf '%s\n' "$TELEGRAM_CONFIG" |
-            bash scripts/homebrew-bottle.sh build "$TAG" arm64_sequoia
+            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist:ro" \
+            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
       - name: Verify the installed macOS bottle
         if: runner.os == 'macOS'
-        run: bash scripts/homebrew-bottle.sh verify "$TAG" arm64_sequoia
+        run: bash scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
       - name: Store verified bottles and metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
