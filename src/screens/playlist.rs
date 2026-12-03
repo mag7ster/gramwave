@@ -570,7 +570,6 @@ impl App {
         if previous_order != self.playlist_order {
             self.execute(AppCommand::CancelPlaylistStart(chat_id));
         }
-        let tracks = self.playlist_tracks(selected);
         if play_all {
             self.play_playlist_from(selected, PlaylistStart::Ordered);
         }
@@ -631,6 +630,7 @@ impl App {
                 ui.weak(tr("Loading music…"));
             });
         }
+        let tracks = self.playlist_rows(selected);
         let loading_id = ui.id().with("empty-playlist");
         let waiting = !shuffle_loading
             && tracks.is_empty()
@@ -684,7 +684,7 @@ impl App {
         let scope = selection::scope(chat_id, &self.search, filters, order);
         let key_at = |i: usize| {
             let track = &tracks[i];
-            egui::Id::new((chat_id, track.library_id, track.id()))
+            egui::Id::new((chat_id, track.library_id, track.id))
         };
         self.selection
             .present_playlist(ui.ctx(), scope, &tracks, key_at);
@@ -723,7 +723,7 @@ impl App {
             let find = |&(library_id, id): &(u64, TrackId)| {
                 tracks
                     .iter()
-                    .position(|track| track.library_id == library_id && track.id() == id)
+                    .position(|track| track.library_id == library_id && track.id == id)
             };
             let offset = old
                 .as_ref()
@@ -804,9 +804,10 @@ impl App {
                         self.keyboard.reveal(ui, rect, nav, i);
                     }
                 }
-                self.note_playlist_view(tracks.clone(), range.clone());
+                self.note_playlist_view(selected, tracks.clone(), range.clone());
                 for i in range {
-                    let mut view = self.media_track(tracks[i].metadata());
+                    let mut view =
+                        self.media_track(self.playlist_row_track(selected, tracks[i]).clone());
                     view.playlist_number = tracks[i].playlist_number;
                     let t = &view;
                     self.image_wanted.push(t.image_file);
@@ -1085,7 +1086,7 @@ impl App {
                 || {
                     current
                         .filter(|id| id.chat == chat_id)
-                        .and_then(|id| tracks.iter().position(|track| track.id() == id))
+                        .and_then(|id| tracks.iter().position(|track| track.id == id))
                 },
                 |old| old.current_row.1,
             );
@@ -1105,7 +1106,7 @@ impl App {
             stride,
             state.offset.y,
             scroll.inner_rect.height(),
-            |i| (tracks[i].library_id, tracks[i].id()),
+            |i| (tracks[i].library_id, tracks[i].id),
         );
         let query = self.search.clone();
         ui.ctx().data_mut(|data| {
@@ -1139,7 +1140,7 @@ impl App {
                         .map(|kind| playlist.oldest_cursors[kind])
                         .min()
                         .unwrap_or(i64::MAX);
-                    tracks.partition_point(|track| track.message <= frontier) as f32 * stride
+                    tracks.partition_point(|track| track.id.message <= frontier) as f32 * stride
                 }
                 PlaylistOrder::NewestFirst => {
                     let frontier = incomplete
@@ -1149,7 +1150,7 @@ impl App {
                     if frontier == 0 {
                         scroll.content_size.y
                     } else {
-                        tracks.partition_point(|track| track.message >= frontier) as f32 * stride
+                        tracks.partition_point(|track| track.id.message >= frontier) as f32 * stride
                     }
                 }
             }
@@ -1190,7 +1191,7 @@ impl App {
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| self.selection.contains(scope, key_at(*i)))
-                .map(|(_, track)| track.metadata())
+                .map(|(_, &row)| self.playlist_row_track(selected, row).clone())
                 .collect();
             match batch {
                 PlaylistSelectionAction::Insert { next, reverse } => {
@@ -1208,18 +1209,28 @@ impl App {
             match kind {
                 0 => self.play_playlist_from(selected, PlaylistStart::Track(tracks[i].library_id)),
                 6 => self.execute(AppCommand::SelectPlaylistRow(i)),
-                5 => ui.ctx().copy_text(tracks[i].title.clone()),
-                1 => self.execute(AppCommand::Insert(tracks[i].metadata(), true)),
-                2 => self.execute(AppCommand::Insert(tracks[i].metadata(), false)),
+                5 => ui
+                    .ctx()
+                    .copy_text(self.playlist_row_track(selected, tracks[i]).title.clone()),
+                1 => self.execute(AppCommand::Insert(
+                    self.playlist_row_track(selected, tracks[i]).clone(),
+                    true,
+                )),
+                2 => self.execute(AppCommand::Insert(
+                    self.playlist_row_track(selected, tracks[i]).clone(),
+                    false,
+                )),
                 3 => {
-                    if let Some(path) = self.state.offline().path(tracks[i].id()) {
-                        self.execute(AppCommand::RemoveOffline(tracks[i].id(), path.to_owned()));
+                    if let Some(path) = self.state.offline().path(tracks[i].id) {
+                        self.execute(AppCommand::RemoveOffline(tracks[i].id, path.to_owned()));
                     } else {
-                        self.execute(AppCommand::SaveTrack(tracks[i].metadata()));
+                        self.execute(AppCommand::SaveTrack(
+                            self.playlist_row_track(selected, tracks[i]).clone(),
+                        ));
                     }
                 }
-                7 => self.open_source_message(tracks[i].chat, tracks[i].message),
-                _ => self.link(&tracks[i]),
+                7 => self.open_source_message(tracks[i].id.chat, tracks[i].id.message),
+                _ => self.link(tracks[i].id),
             }
             self.persist();
         }

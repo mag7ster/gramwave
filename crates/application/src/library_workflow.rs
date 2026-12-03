@@ -24,7 +24,7 @@ impl AppCore {
         mode: IndexMode,
         effects: &mut Vec<Effect>,
     ) {
-        if let Some(mut playlist) = self.state.playlists.iter().find(|p| p.id == chat).cloned()
+        if let Some(playlist) = self.state.playlists.iter().find(|p| p.id == chat)
             && self.library.connected()
             && match mode {
                 IndexMode::Page => playlist.has_more(),
@@ -32,6 +32,7 @@ impl AppCore {
                 IndexMode::Reindex => playlist.filters.contains(&true),
             }
         {
+            let mut playlist = crate::library::PlaylistIndex::from(playlist);
             let operation = self.library.operation();
             let browse = (mode != IndexMode::Reindex)
                 .then(|| {

@@ -17,6 +17,8 @@ use std::{
 };
 
 const FRAME_BUDGET: usize = 64 * 1024 * 1024;
+const OFFSCREEN_FRAME_BUDGET: usize = 4 * 1024 * 1024;
+const OFFSCREEN_FRAME_AGE: Duration = Duration::from_secs(60);
 const ANIMATION_FPS: f64 = 12.;
 
 pub(crate) fn install(ctx: &egui::Context, screenshot: bool) {
@@ -35,6 +37,18 @@ struct Loaded {
     asset: EmojiAsset,
     used: Instant,
     texture: Option<(usize, egui::TextureHandle)>,
+}
+
+impl Loaded {
+    fn bytes(&self) -> usize {
+        self.asset.animation.as_ref().map_or(0, |animation| {
+            animation
+                .frames
+                .iter()
+                .map(|frame| frame.pixels.len() * size_of::<Color32>())
+                .sum()
+        })
+    }
 }
 
 #[derive(Default)]
@@ -71,9 +85,17 @@ impl CustomEmoji {
     }
 
     pub(crate) fn release_textures(&self) {
-        for loaded in self.0.borrow_mut().loaded.values_mut() {
+        let mut state = self.0.borrow_mut();
+        state.prev_visible.clear();
+        state.requested.clear();
+        for loaded in state.loaded.values_mut() {
             loaded.texture = None;
         }
+        state.trim_offscreen(Instant::now());
+    }
+
+    pub(crate) fn expire_offscreen(&self, now: Instant) -> Option<Instant> {
+        self.0.borrow_mut().trim_offscreen(now)
     }
 
     pub(crate) fn invalidate(&self) {
@@ -150,7 +172,8 @@ impl CustomEmoji {
                     )
                 });
                 if *current != frame {
-                    texture.set(
+                    texture.set_partial(
+                        [0, 0],
                         animation.frames[frame].clone(),
                         egui::TextureOptions::LINEAR,
                     );
@@ -183,20 +206,39 @@ impl CustomEmoji {
 }
 
 impl Visible {
-    fn trim_frames(&mut self) {
-        self.loaded.retain(|id, value| {
-            self.prev_visible.contains(id) || value.used.elapsed() < Duration::from_secs(60)
-        });
-        let bytes = |value: &Loaded| {
-            value.asset.animation.as_ref().map_or(0, |animation| {
-                animation
-                    .frames
-                    .iter()
-                    .map(|frame| frame.pixels.len() * size_of::<Color32>())
-                    .sum::<usize>()
-            })
+    fn trim_offscreen(&mut self, now: Instant) -> Option<Instant> {
+        let is_offscreen = |id: &i64| {
+            !self.prev_visible.contains(id) && (self.connection.is_some() || *id != emoji::DEMO_ID)
         };
-        let mut total: usize = self.loaded.values().map(bytes).sum();
+        self.loaded.retain(|id, value| {
+            !is_offscreen(id) || now.saturating_duration_since(value.used) < OFFSCREEN_FRAME_AGE
+        });
+        let mut total: usize = self
+            .loaded
+            .iter()
+            .filter(|(id, _)| is_offscreen(id))
+            .map(|(_, loaded)| loaded.bytes())
+            .sum();
+        while total > OFFSCREEN_FRAME_BUDGET {
+            let (&id, loaded) = self
+                .loaded
+                .iter()
+                .filter(|(id, _)| is_offscreen(id))
+                .min_by_key(|(_, value)| value.used)
+                .unwrap();
+            total -= loaded.bytes();
+            self.loaded.remove(&id);
+        }
+        self.loaded
+            .iter()
+            .filter(|(id, _)| is_offscreen(id))
+            .map(|(_, loaded)| loaded.used + OFFSCREEN_FRAME_AGE)
+            .min()
+    }
+
+    fn trim_frames(&mut self) {
+        self.trim_offscreen(Instant::now());
+        let mut total: usize = self.loaded.values().map(Loaded::bytes).sum();
         while total > FRAME_BUDGET {
             if let Some((&id, loaded)) = self
                 .loaded
@@ -204,7 +246,7 @@ impl Visible {
                 .filter(|(id, _)| !self.prev_visible.contains(id))
                 .min_by_key(|(_, value)| value.used)
             {
-                total -= bytes(loaded);
+                total -= loaded.bytes();
                 self.loaded.remove(&id);
                 continue;
             }
@@ -218,11 +260,11 @@ impl Visible {
                         .as_ref()
                         .is_some_and(|animation| animation.frames.len() > 2)
                 })
-                .max_by_key(|value| bytes(value))
+                .max_by_key(|value| value.bytes())
             else {
                 break;
             };
-            total -= bytes(loaded);
+            total -= loaded.bytes();
             if let Some(animation) = &mut loaded.asset.animation {
                 let mut index = 0;
                 animation.frames.retain(|_| {
@@ -231,7 +273,7 @@ impl Visible {
                 });
             }
             loaded.texture = None;
-            total += bytes(loaded);
+            total += loaded.bytes();
         }
     }
 }
@@ -540,6 +582,10 @@ impl App {
         let mut state = self.custom_emoji.0.borrow_mut();
         let wanted = std::mem::take(&mut state.requested);
         state.prev_visible = wanted.iter().copied().collect();
+        let now = Instant::now();
+        if let Some(at) = state.trim_offscreen(now) {
+            ctx.request_repaint_after(at.saturating_duration_since(now));
+        }
         if self.settings_open {
             return;
         }
@@ -549,7 +595,6 @@ impl App {
         if state.pending.is_some() {
             return;
         }
-        let now = Instant::now();
         state.retry.retain(|_, retry| *retry > now);
         let (mut next, mut ids) = (None::<Instant>, Vec::new());
         for id in wanted {
@@ -589,6 +634,45 @@ impl App {
 mod tests {
     use super::*;
     use gramwave_application::model::CaptionEmoji;
+
+    #[test]
+    fn offscreen_frames_keep_recent_animations_within_budget() {
+        use crate::adapters::emoji::Animation;
+
+        let now = Instant::now();
+        let mut state = Visible {
+            connection: Some(1),
+            prev_visible: HashSet::from([1]),
+            ..Default::default()
+        };
+        let frame = egui::ColorImage::filled([64; 2], Color32::TRANSPARENT);
+        let bytes = 24 * frame.pixels.len() * size_of::<Color32>();
+        let capacity = (OFFSCREEN_FRAME_BUDGET / bytes) as i64;
+        for id in 1..=capacity + 2 {
+            let loaded = Loaded {
+                asset: EmojiAsset {
+                    fallback: String::new(),
+                    adaptive: false,
+                    animation: Some(Animation {
+                        frames: vec![frame.clone(); 24],
+                        duration: Duration::from_secs(1),
+                    }),
+                },
+                used: now - Duration::from_secs((capacity + 2 - id) as u64),
+                texture: None,
+            };
+            state.loaded.insert(id, loaded);
+        }
+
+        assert!(state.trim_offscreen(now).is_some());
+        assert!(state.loaded.contains_key(&1));
+        assert!(!state.loaded.contains_key(&2));
+        assert!(state.loaded.contains_key(&(capacity + 2)));
+        assert_eq!(state.loaded.len(), capacity as usize + 1);
+        assert_eq!(state.trim_offscreen(now + OFFSCREEN_FRAME_AGE), None);
+        assert_eq!(state.loaded.len(), 1);
+        assert!(state.loaded.contains_key(&1));
+    }
 
     #[test]
     fn bundled_emoji_font_draws_joined_color_emoji() {
@@ -770,7 +854,7 @@ mod tests {
             });
             let upload = id.and_then(|id| output.textures_delta.set.remove(&id));
             output.textures_delta.clear();
-            (id.unwrap(), upload.unwrap()[0].image.clone())
+            (id.unwrap(), upload.unwrap().remove(0))
         };
         let original = egui::Context::default();
         let (original_id, first_frame) = draw(&app, &original, 0.);
@@ -785,10 +869,12 @@ mod tests {
         assert_eq!(original_id, cover.id());
         let (reopened_id, reopened_frame) = draw(&app, &reopened, 0.);
         assert_ne!(reopened_id, cover.id());
-        assert!(reopened_frame == first_frame);
+        assert_eq!(reopened_frame.pos, None);
+        assert!(reopened_frame.image == first_frame.image);
         let (next_id, next_frame) = draw(&app, &reopened, 0.5);
         assert_eq!(next_id, reopened_id);
-        assert!(next_frame != first_frame);
+        assert_eq!(next_frame.pos, Some([0, 0]));
+        assert!(next_frame.image != first_frame.image);
     }
 
     #[test]

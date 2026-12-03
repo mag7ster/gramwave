@@ -74,6 +74,35 @@ pub enum LibraryEvent {
         result: Result<String, AppError>,
     },
 }
+#[derive(Clone, Debug)]
+pub struct PlaylistIndex {
+    pub id: i64,
+    pub needs_url: bool,
+    pub filters: [bool; 3],
+    pub cursors: [i64; 3],
+    pub oldest_cursors: [i64; 3],
+    pub done: [bool; 3],
+    pub tracks: Vec<(i64, gramwave_domain::MediaKind)>,
+}
+
+impl From<&Playlist> for PlaylistIndex {
+    fn from(playlist: &Playlist) -> Self {
+        Self {
+            id: playlist.id,
+            needs_url: playlist.url.is_empty(),
+            filters: playlist.filters,
+            cursors: playlist.cursors,
+            oldest_cursors: playlist.oldest_cursors,
+            done: playlist.done,
+            tracks: playlist
+                .tracks
+                .iter()
+                .map(|track| (track.message, track.kind))
+                .collect(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct ChatCatalog {
     pub chats: Vec<MediaPlaylist>,
@@ -103,7 +132,7 @@ pub enum LibraryEffect {
     },
     Index {
         operation: Operation,
-        playlist: Playlist,
+        playlist: PlaylistIndex,
         mode: IndexMode,
     },
     Failed {

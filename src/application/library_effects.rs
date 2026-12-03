@@ -206,7 +206,7 @@ impl App {
                             }
                         };
                         if refresh
-                            && playlist.url.is_empty()
+                            && playlist.needs_url
                             && let Ok(url) = tg.chat_url(playlist.id, &cancel).await
                         {
                             publish(LibraryEvent::Patch {

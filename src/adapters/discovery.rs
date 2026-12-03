@@ -1,7 +1,12 @@
 use super::telegram_mapping::{MEDIA_FILTERS, search_messages_request, search_page, track};
-use crate::{domain::MediaKind, model::Playlist, telegram::Telegram};
+#[cfg(test)]
+use crate::model::Playlist;
+use crate::{domain::MediaKind, telegram::Telegram};
 use gramwave_application::{
-    AppError, library::ChatCatalog, media::MediaPlaylist, telegram::is_channel_direct_messages,
+    AppError,
+    library::{ChatCatalog, PlaylistIndex},
+    media::MediaPlaylist,
+    telegram::is_channel_direct_messages,
 };
 use serde_json::{Value, json};
 #[cfg(test)]
@@ -37,7 +42,7 @@ fn head_tracks(
 
 pub(crate) fn ready_playlist_tracks(
     tg: &Telegram,
-    playlist: &Playlist,
+    playlist: &PlaylistIndex,
 ) -> Vec<gramwave_application::media::MediaTrack> {
     let mut tracks = Vec::new();
     for (kind, filter) in MEDIA_FILTERS.into_iter().enumerate() {
@@ -79,7 +84,7 @@ pub(super) fn chat_response(
 pub use gramwave_application::media::MediaPatch as Changes;
 
 async fn refresh_async<F: std::future::Future<Output = Result<Value, AppError>>>(
-    p: Playlist,
+    p: PlaylistIndex,
     current: impl Fn() -> bool,
     mut call: impl FnMut(Value) -> F,
     mut emit: impl FnMut(Changes),
@@ -91,11 +96,11 @@ async fn refresh_async<F: std::future::Future<Output = Result<Value, AppError>>>
         let newest = p
             .tracks
             .iter()
-            .filter(|t| {
-                usize::from(t.kind) == kind
-                    && (p.done[kind] || t.message > p.oldest_cursors[kind] || p.cursors[kind] != 0)
+            .filter(|&&(message, media)| {
+                usize::from(media) == kind
+                    && (p.done[kind] || message > p.oldest_cursors[kind] || p.cursors[kind] != 0)
             })
-            .map(|t| t.message)
+            .map(|&(message, _)| message)
             .max();
         let mut cursor = 0;
         loop {
@@ -133,7 +138,7 @@ async fn refresh_async<F: std::future::Future<Output = Result<Value, AppError>>>
 }
 
 async fn reindex_async<F: std::future::Future<Output = Result<Value, AppError>>>(
-    p: Playlist,
+    p: PlaylistIndex,
     current: impl Fn() -> bool,
     mut call: impl FnMut(Value) -> F,
     mut emit: impl FnMut(Changes),
@@ -191,14 +196,14 @@ async fn reindex_async<F: std::future::Future<Output = Result<Value, AppError>>>
 }
 
 async fn verify_indexed_messages<F: std::future::Future<Output = Result<Value, AppError>>>(
-    p: &Playlist,
+    p: &PlaylistIndex,
     current: impl Fn() -> bool,
     mut call: impl FnMut(Value) -> F,
     mut emit: impl FnMut(Changes),
 ) -> Result<(), AppError> {
     // Check only already indexed messages. Absence from one search page says
     // nothing about older tracks; a failed RPC must never erase them.
-    let ids: Vec<_> = p.tracks.iter().map(|t| t.message).collect();
+    let ids: Vec<_> = p.tracks.iter().map(|&(message, _)| message).collect();
     for chunk in ids.chunks(100) {
         if !current() {
             return Err(AppError::Cancelled);
@@ -373,13 +378,13 @@ pub async fn catalog(
     Ok(catalog)
 }
 async fn index_async<F: std::future::Future<Output = Result<Value, AppError>>>(
-    p: Playlist,
+    p: PlaylistIndex,
     current: impl Fn() -> bool,
     mut call: impl FnMut(Value) -> F,
     mut emit: impl FnMut(Changes),
 ) -> Result<(), AppError> {
     let mut known: std::collections::HashSet<_> =
-        p.tracks.into_iter().map(|track| track.message).collect();
+        p.tracks.into_iter().map(|(message, _)| message).collect();
     for (kind, filter) in MEDIA_FILTERS.into_iter().enumerate() {
         if p.done[kind] || !p.filters[kind] {
             continue;
@@ -517,7 +522,7 @@ fn refresh(
         .build()
         .unwrap()
         .block_on(refresh_async(
-            p,
+            (&p).into(),
             || epoch.load(Ordering::Relaxed) == generation,
             |v| std::future::ready(call(v).and_then(Telegram::response)),
             emit,
@@ -536,7 +541,7 @@ fn index(
         .build()
         .unwrap()
         .block_on(index_async(
-            p,
+            (&p).into(),
             || epoch.load(Ordering::Relaxed) == generation,
             |v| std::future::ready(call(v).and_then(Telegram::response)),
             emit,
@@ -545,7 +550,7 @@ fn index(
 
 pub(crate) async fn refresh_library(
     tg: &Telegram,
-    p: Playlist,
+    p: PlaylistIndex,
     cancel: &tokio_util::sync::CancellationToken,
     emit: impl FnMut(Changes),
 ) -> Result<(), AppError> {
@@ -565,7 +570,7 @@ pub(crate) async fn refresh_library(
 }
 pub(crate) async fn reindex_library(
     tg: &Telegram,
-    p: Playlist,
+    p: PlaylistIndex,
     cancel: &tokio_util::sync::CancellationToken,
     emit: impl FnMut(Changes),
 ) -> Result<(), AppError> {
@@ -580,7 +585,7 @@ pub(crate) async fn reindex_library(
 
 pub(crate) async fn index_library(
     tg: &Telegram,
-    p: Playlist,
+    p: PlaylistIndex,
     cancel: &tokio_util::sync::CancellationToken,
     emit: impl FnMut(Changes),
 ) -> Result<(), AppError> {
