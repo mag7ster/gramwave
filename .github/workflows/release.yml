@@ -21,7 +21,7 @@ on:
       target:
         description: Packages to rehearse
         type: choice
-        options: [all, macos, windows]
+        options: [all, homebrew-formula, macos, windows]
         default: all
       promote_run:
         description: Successful pre-release run ID to promote (dispatch on its tag)
@@ -109,7 +109,7 @@ jobs:
           TAP_BASE: ${{ needs.source.outputs.tap }}
           CANDIDATE_COMMIT: ${{ inputs.commit }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          BUILD_LINUX: ${{ github.event_name == 'push' || inputs.target == 'all' }}
+          BUILD_LINUX: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'homebrew-formula' }}
         run: |
           work="$RUNNER_TEMP/homebrew-release"
           mkdir "$work"
@@ -128,7 +128,7 @@ jobs:
           if-no-files-found: error
 
   homebrew:
-    if: github.event_name == 'push' || inputs.target != 'windows'
+    if: github.event_name == 'push' || (inputs.target != 'windows' && inputs.target != 'homebrew-formula')
     name: Homebrew (${{ matrix.arch }})
     needs: [source, prepare-homebrew]
     runs-on: ${{ matrix.runner }}
