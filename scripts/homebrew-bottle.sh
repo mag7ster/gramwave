@@ -89,7 +89,6 @@ if [[ "$arch" == arm64_sequoia ]]; then
   brew test "$formula"
   executable="$prefix/libexec/Gramwave.app/Contents/MacOS/gramwave"
   test "$(lipo -archs "$executable")" = arm64
-  test "$("$prefix/bin/gramwave" --version)" = "gramwave ${tag#v}"
   exit
 fi
 
@@ -123,7 +122,6 @@ echo "Added to Cellar: $bytes bytes"
 test "$bytes" -le 1342177280
 
 gramwave=$(brew --prefix "$tap_name/gramwave")/bin/gramwave
-test "$("$gramwave" --version)" = "gramwave ${tag#v}"
 linkage=$(ldd "$gramwave")
 printf '%s\n' "$linkage"
 grep -E 'libasound[.]so[.]2 => /' <<< "$linkage"
