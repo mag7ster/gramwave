@@ -316,7 +316,7 @@ Reuse prebuilt TDLib across Gramwave releases. Linux Homebrew installs the
 architecture's existing TDLib bottle, and macOS uses the pinned prebuilt
 archive. Windows native CI and packaging share a cache of the installed
 static libraries, keyed by runner image, Rust target, and TDLib build inputs
-in `packaging/windows-tdlib` and the setup action. The Windows TDLib cache
+in `packaging/windows-tdlib`. The Windows TDLib cache
 workflow runs on recipe changes on `main` and twice a week to keep the entries
 available to release tags.
 GoReleaser invokes Cargo on each Windows runner using

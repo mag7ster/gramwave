@@ -1,0 +1,27 @@
+name: Build Windows TDLib
+description: Install the pinned static TDLib libraries
+inputs:
+  architecture:
+    description: MSVC architecture
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check out the pinned vcpkg registry
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: microsoft/vcpkg
+        ref: 19780d9cdf84d0944cf9a318666703b89ab6629c
+        path: .release-tools/vcpkg
+        persist-credentials: false
+    - name: Build and install static TDLib
+      working-directory: .release-tools/packaging/windows-tdlib
+      shell: pwsh
+      env:
+        VCPKG_ROOT: ${{ github.workspace }}/.release-tools/vcpkg
+        TDLIB_PRESET: windows-${{ inputs.architecture }}
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        cmake --preset $env:TDLIB_PRESET
+        cmake --build --preset $env:TDLIB_PRESET
+        cmake --install "$env:RUNNER_TEMP/tdlib-build" --config Release
