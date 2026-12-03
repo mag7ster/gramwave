@@ -16,6 +16,22 @@ fi
 brew trust --tap "$tap_name"
 tap=$(brew --repository "$tap_name")
 
+test_gramwave() {
+  local formula="$tap_name/gramwave"
+  local version=${tag#v}
+  local package_version
+  package_version=$(brew info --json=v2 "$formula" | jq -er '.formulae[0].versions.stable')
+  if [[ "$package_version" == "$version" ]]; then
+    brew test "$formula"
+  else
+    # Historical tap revisions test against the package version, including the rehearsal suffix.
+    test "$package_version" = "$version.1"
+    local prefix
+    prefix=$(brew --prefix "$formula")
+    test "$("$prefix/bin/gramwave" --version)" = "gramwave $version"
+  fi
+}
+
 if [[ "$mode" == merge ]]; then
   brew bottle --merge --write --no-commit --no-all-checks "$work"/metadata/*.json
   git -C "$tap" add -- Formula
@@ -86,7 +102,7 @@ if [[ "$arch" == arm64_sequoia ]]; then
   prefix=$(brew --prefix "$formula")
   jq -e '.poured_from_bottle' "$prefix/INSTALL_RECEIPT.json"
   brew linkage --test "$formula"
-  brew test "$formula"
+  test_gramwave
   executable="$prefix/libexec/Gramwave.app/Contents/MacOS/gramwave"
   test "$(lipo -archs "$executable")" = arm64
   exit
@@ -107,10 +123,10 @@ brew info --json=v2 --installed | jq --slurpfile before "$metadata/before.json" 
   else error("Expected one poured bottle for \(.full_name)")
   end
 '
-for name in gramwave gramwave-tdlib; do
-  brew linkage --test "$tap_name/$name"
-  brew test "$tap_name/$name"
-done
+brew linkage --test "$tap_name/gramwave"
+test_gramwave
+brew linkage --test "$tap_name/gramwave-tdlib"
+brew test "$tap_name/gramwave-tdlib"
 
 deps=$(brew deps --full-name "$tap_name/gramwave")
 if grep -Eq '(^|/)(llvm(@[^/]+)?|mesa|ffmpeg(@[^/]+)?|mpv|gramwave-mpv)$' <<< "$deps"; then
