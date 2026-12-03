@@ -15,6 +15,8 @@ FetchContent_Declare(tdlib
 )
 FetchContent_MakeAvailable(tdlib)
 
+add_custom_target(gramwave_tdlib ALL DEPENDS tdjson_static)
+
 # Rust links the TDLib archives directly, so install its transitive archives too.
 install(TARGETS
   tdjson_static tdjson_private tdclient tdcore tdapi tdmtproto

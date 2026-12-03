@@ -40,7 +40,6 @@
       "name": "windows-x64",
       "configurePreset": "windows-x64",
       "configuration": "Release",
-      "targets": ["tdjson_static"],
       "jobs": 2
     },
     {
