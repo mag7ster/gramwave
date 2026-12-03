@@ -20,6 +20,7 @@ runs:
         update=$(git rev-parse FETCH_HEAD)
         base=$(git rev-parse "$update^")
         git diff --exit-code "$base" "$update" -- . ':!Formula'
+        git cat-file -e "$update:Formula/gramwave.rb"
         mapfile -d '' -t formulae < <(git diff --name-only -z "$base" "$update" -- Formula)
         if git diff --quiet "$base" "$update" -- Formula/gramwave.rb; then
           echo "Missing Gramwave formula update in the verified bundle" >&2
