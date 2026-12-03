@@ -13,9 +13,8 @@
       - --json
       - "--root-url=https://github.com/mag7ster/gramwave/releases/download/v{{ version }}"
       - "{{ tap }}/{{ formula }}"
-    bottle_execution: "{{ execution + ['--workdir', brew_work + '/dist'] if linux else [] }}"
   ansible.builtin.command:
-    argv: "{{ bottle_execution + bottle_command }}"
+    argv: "{{ execution + bottle_command }}"
     chdir: "{{ dist }}"
 
 - name: Give the bottle its published asset name

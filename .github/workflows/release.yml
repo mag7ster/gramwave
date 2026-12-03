@@ -255,9 +255,14 @@ jobs:
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           mkdir "$DIST"
           if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
+      - name: Select a Python version supported by Ansible
+        if: runner.os == 'macOS'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
       - name: Install Ansible on macOS
         if: runner.os == 'macOS'
-        run: pipx install ansible-core==2.21.5
+        run: pipx install --python "$(command -v python)" ansible-core==2.21.5
       - name: Prepare Telegram build credentials
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
@@ -276,7 +281,7 @@ jobs:
         run: |
           docker run --detach --rm --name gramwave-homebrew --platform ${{ matrix.platform }} \
             -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_INSTALL_CLEANUP=1 -e HOMEBREW_MAKE_JOBS=4 \
-            -e HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG=/telegram.conf \
+            --workdir /work/dist -e HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG=/telegram.conf \
             -v "$WORK:/work:ro" -v "$DIST:/work/dist" -v "$RUNNER_TEMP/gramwave-telegram.conf:/telegram.conf:ro" \
             "$BREW_IMAGE" sleep infinity
       - name: Build the release bottles
