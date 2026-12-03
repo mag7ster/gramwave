@@ -552,6 +552,9 @@ impl Store {
     pub fn offline(&self) -> gramwave_application::offline::OfflineData {
         self.offline.clone()
     }
+    pub(crate) fn take_offline(&mut self) -> gramwave_application::offline::OfflineData {
+        std::mem::take(&mut self.offline)
+    }
     pub fn apply(&self, changes: ChangeSet) -> Outcome {
         self.enqueue(Request::Changes(Box::new(changes)))
     }
@@ -628,5 +631,38 @@ impl Repository for Store {
     }
     fn error(&self) -> Option<gramwave_application::AppError> {
         self.error().map(gramwave_application::AppError::Storage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gramwave_application::{model::Track, offline::OfflineData};
+
+    #[test]
+    fn startup_snapshot_is_transferred_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let (mut store, _) = Store::open(&path).unwrap();
+        let data = OfflineData {
+            pending: vec![Track {
+                chat: 42,
+                message: 7,
+                title: "Pending track".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        store
+            .apply(ChangeSet {
+                offline: Some(data.clone().into()),
+                ..Default::default()
+            })
+            .unwrap();
+        store.shutdown().unwrap();
+
+        let (mut store, _) = Store::open(&path).unwrap();
+        assert_eq!(store.take_offline(), data);
+        assert_eq!(store.offline(), OfflineData::default());
     }
 }
