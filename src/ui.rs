@@ -548,6 +548,12 @@ impl App {
             self.warm_initial_covers(ctx.pixels_per_point());
         }
         let cache = self.maintain_cache(now);
+        let playlist_views = self.expire_playlist_views(now);
+        let emoji_frames = if !window_present {
+            self.custom_emoji.expire_offscreen(now)
+        } else {
+            None
+        };
         if !window_present || self.hidden {
             self.state.finish_page_browse_frame();
         }
@@ -716,6 +722,8 @@ impl App {
         offline
             .into_iter()
             .chain(cache)
+            .chain(playlist_views)
+            .chain(emoji_frames)
             .chain(smoke)
             .chain(mpris)
             .chain(self.settle_tray_focus(ctx, window_present))

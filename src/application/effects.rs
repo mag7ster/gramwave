@@ -316,6 +316,7 @@ impl App {
                 Effect::SelectPlaylistRow(index) => self.select_playlist_row(index),
                 Effect::OpenedPlaylist(chat) => {
                     if self.opened_chat != Some(chat) {
+                        self.remember_closed_playlist();
                         self.search.clear();
                     }
                     self.opened_chat = Some(chat);

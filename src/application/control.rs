@@ -1,7 +1,7 @@
 //! Small, explicit views and requests for local automation. Never export State.
 use super::commands::AppCommand;
 use crate::{
-    App, Playlist, RepeatMode, Track,
+    App, Playlist, RepeatMode,
     domain::{
         model::{QueueEntry, QueueEntryId},
         playback::QueueRangeEdit,
@@ -141,7 +141,7 @@ pub(crate) struct Pending {
 fn label(text: &str) -> String {
     text.chars().take(512).collect()
 }
-fn track_view(track: &Track, max_chars: usize) -> Value {
+fn track_view(track: &gramwave_application::model::Track, max_chars: usize) -> Value {
     json!({
         "chat_id": track.chat, "message_id": track.message,
         "entry_id": track.entry_id, "title": track.title.chars().take(max_chars).collect::<String>(),
@@ -298,10 +298,10 @@ impl App {
             }
             Request::Playlist { offset } => {
                 let index = self.control_playlist()?;
-                let tracks = self.playlist_tracks(index);
+                let tracks = self.playlist_rows(index);
                 return page(
-                    tracks.iter().enumerate().map(|(i, t)| {
-                        let mut view = track_view(t, 512);
+                    tracks.iter().enumerate().map(|(i, &row)| {
+                        let mut view = track_view(self.playlist_row_track(index, row), 512);
                         view["row"] = json!(i + 1);
                         view
                     }),
@@ -314,12 +314,13 @@ impl App {
                 next,
                 reverse,
             } => {
-                let tracks = self.playlist_tracks(self.control_playlist()?);
+                let playlist = self.control_playlist()?;
+                let tracks = self.playlist_rows(playlist);
                 let ranges = row_ranges(&rows, tracks.len())?;
                 let mut tracks: Vec<_> = ranges
                     .into_iter()
                     .flatten()
-                    .map(|index| tracks[index].metadata())
+                    .map(|index| self.playlist_row_track(playlist, tracks[index]).clone())
                     .collect();
                 if reverse {
                     tracks.reverse();
@@ -379,7 +380,7 @@ impl App {
             }
             Request::Select { row } => {
                 let index = self.control_playlist()?;
-                if row == 0 || row > self.playlist_tracks(index).len() {
+                if row == 0 || row > self.playlist_rows(index).len() {
                     return Err("Playlist row is outside the list (rows start at 1)".into());
                 }
                 AppCommand::SelectPlaylistRow(row - 1)

@@ -1,4 +1,4 @@
-use super::{DesktopApp, Event, Track, covers::CoverKey};
+use super::{DesktopApp, Event, PlaylistRow, Track, covers::CoverKey};
 use crate::adapters::telegram_mapping::MEDIA_FILTERS;
 use eframe::egui;
 use gramwave_application::{
@@ -21,7 +21,9 @@ const HEAD_RETRY: Duration = Duration::from_secs(15);
 const HEAD_FRESH: Duration = crate::telegram::PLAYLIST_HEAD_AGE;
 
 pub(super) struct PlaylistView {
-    tracks: Arc<Vec<Track>>,
+    selected: usize,
+    library: u64,
+    tracks: Arc<Vec<PlaylistRow>>,
     visible: Range<usize>,
 }
 
@@ -97,8 +99,18 @@ impl DesktopApp {
         search.visible = Some(visible);
     }
 
-    pub(crate) fn note_playlist_view(&mut self, tracks: Arc<Vec<Track>>, visible: Range<usize>) {
-        self.artwork_view = Some(PlaylistView { tracks, visible });
+    pub(crate) fn note_playlist_view(
+        &mut self,
+        selected: usize,
+        tracks: Arc<Vec<PlaylistRow>>,
+        visible: Range<usize>,
+    ) {
+        self.artwork_view = Some(PlaylistView {
+            selected,
+            library: self.state.library_version(),
+            tracks,
+            visible,
+        });
     }
 
     pub(super) fn request_playlist_artwork(
@@ -175,9 +187,12 @@ impl DesktopApp {
             self.request_head(chat, priority);
         }
         self.warm_search_artwork(now);
-        if let Some(view) = &view {
+        if let Some(view) = view.filter(|view| view.library == self.state.library_version()) {
             for i in nearby_rows(view.visible.clone(), view.tracks.len(), view.visible.len()) {
-                self.prefetch_cover(&view.tracks[i], now, true);
+                let track = self
+                    .playlist_row_track(view.selected, view.tracks[i])
+                    .clone();
+                self.prefetch_cover(&track.into(), now, true);
             }
         }
         let timeline = self.state.view().session.timeline();
@@ -576,18 +591,18 @@ mod tests {
         app.library_command(LibraryCommand::Connected(tg.connection));
         app.tg = Some(tg);
         let ctx = egui::Context::default();
-        let tracks = app.playlist_tracks(0);
+        let tracks = app.playlist_rows(0);
         let tick = |app: &mut DesktopApp, visible: Range<usize>| {
             let now = Instant::now();
             app.process(&ctx);
-            for track in &tracks[visible.clone()] {
-                let view = app.media_track(track.metadata());
+            for &row in &tracks[visible.clone()] {
+                let view = app.media_track(app.playlist_row_track(0, row).clone());
                 app.image_wanted.push(view.image_file);
                 if view.file == 0 {
                     app.track_wanted.push(view);
                 }
             }
-            app.note_playlist_view(tracks.clone(), visible);
+            app.note_playlist_view(0, tracks.clone(), visible);
             app.request_visible_media(&ctx);
             now
         };
@@ -612,6 +627,6 @@ mod tests {
             ids.iter()
                 .all(|id| [1001, 1002, 1080, 1081, 1082].contains(id))
         );
-        assert!(Arc::ptr_eq(&tracks, &app.playlist_tracks(0)));
+        assert!(Arc::ptr_eq(&tracks, &app.playlist_rows(0)));
     }
 }

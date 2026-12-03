@@ -262,7 +262,7 @@ mod refresh_tests {
         let mut displayed = library();
         let mut requests = Vec::new();
         reindex_async(
-            displayed.clone(),
+            (&displayed).into(),
             || true,
             |v| {
                 let response = match v["@type"].as_str().unwrap() {
@@ -576,15 +576,19 @@ fn public_library_boundaries_preserve_telegram_codes_and_cancellation() {
                 expected
             );
             assert_eq!(
-                index_library(&tg, playlist(), &cancel, |_| panic!("error page emitted"))
-                    .await
-                    .unwrap_err(),
+                index_library(&tg, (&playlist()).into(), &cancel, |_| panic!(
+                    "error page emitted"
+                ))
+                .await
+                .unwrap_err(),
                 expected
             );
             assert_eq!(
-                refresh_library(&tg, playlist(), &cancel, |_| panic!("error patch emitted"))
-                    .await
-                    .unwrap_err(),
+                refresh_library(&tg, (&playlist()).into(), &cancel, |_| panic!(
+                    "error patch emitted"
+                ))
+                .await
+                .unwrap_err(),
                 expected
             );
             assert_eq!(

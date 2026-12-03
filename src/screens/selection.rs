@@ -42,7 +42,7 @@ pub(crate) struct Selection {
     ctrl_pending: bool,
     pub(super) ctrl_tap: bool,
     shown: bool,
-    playlist: Option<Arc<Vec<crate::Track>>>,
+    playlist: Option<Arc<Vec<crate::application::controller::PlaylistRow>>>,
     popup: Option<Id>,
     keep_click: bool,
 }
@@ -126,7 +126,7 @@ impl Selection {
         &mut self,
         ctx: &Context,
         scope: Scope,
-        tracks: &Arc<Vec<crate::Track>>,
+        tracks: &Arc<Vec<crate::application::controller::PlaylistRow>>,
         key_at: impl Fn(usize) -> Id,
     ) {
         if self.scope.is_some_and(|old| old != QUEUE && old != scope)

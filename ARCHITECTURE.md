@@ -82,9 +82,10 @@ The ready background queue is bounded at 64; the download backlog stays in SQLit
 Operation IDs, generations and cancellation tokens originate in the core and pass
 unchanged through the scheduler. Panics, cancellation and overload produce addressed terminal outcomes;
 terminal delivery is tracked through shutdown. Progress uses a replaceable slot.
-The UI processes bounded batches and caches filtered playlist metadata by
-library version, filters, search and chronological order. Visible rows resolve
-current media and offline state when drawn. The desktop prioritizes visible
+The UI processes bounded batches and caches up to four filtered playlist views
+as row indices and track IDs. The cache uses the library version, filters,
+search and chronological order. Closed views expire after one minute. Visible
+rows resolve track metadata and offline state when drawn. The desktop prioritizes visible
 covers, the current and upcoming tracks, and the chat under the pointer.
 Chat search warms avatars near the viewport. A cold chat can share the first
 page of its track list between hover and open. The desktop decodes nearby
@@ -92,6 +93,7 @@ thumbnails on background workers and creates textures when they are drawn.
 Track covers are resized for the display scale. Decoded covers and their
 textures share an 8 MiB budget. A verified index of local TDLib thumbnail paths
 supports repeat launches.
+Custom emoji retain up to 4 MiB of offscreen animation frames for one minute.
 Producers publish before waking the desktop shell. The main loop waits for
 events or the next deadline for playback position, search, retries or visible
 timed UI. On Linux the same waker interrupts the shell's wait in the tray.

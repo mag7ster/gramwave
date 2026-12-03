@@ -2,9 +2,11 @@ use crate::{Track, application, streaming, telegram, tr};
 use eframe::egui;
 use gramwave_application::AppCore;
 use gramwave_application::telegram::TelegramUpdate;
-#[cfg(test)]
-use std::time::Duration;
-use std::{path::PathBuf, sync::mpsc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
 
 mod artwork;
 pub(crate) mod covers;
@@ -58,13 +60,25 @@ struct PlaylistCacheKey {
     search: String,
     order: gramwave_domain::PlaylistOrder,
 }
+const RECENT_PLAYLIST_VIEWS: usize = 4;
+const RECENT_PLAYLIST_AGE: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy)]
+pub(crate) struct PlaylistRow {
+    pub(crate) source: usize,
+    pub(crate) playlist_number: usize,
+    pub(crate) library_id: u64,
+    pub(crate) id: gramwave_domain::TrackId,
+}
+
 struct PlaylistCache {
     key: PlaylistCacheKey,
-    tracks: std::sync::Arc<Vec<Track>>,
+    rows: Arc<Vec<PlaylistRow>>,
+    used: Instant,
 }
 pub(crate) struct DesktopApp {
     pub(crate) wake: fastframe_shell::Waker,
-    playlist_cache: std::cell::RefCell<Option<PlaylistCache>>,
+    playlist_cache: std::cell::RefCell<Vec<PlaylistCache>>,
     artwork_view: Option<artwork::PlaylistView>,
     artwork_prefetch: artwork::Prefetch,
     pub(crate) covers: std::cell::RefCell<covers::Covers>,
@@ -364,10 +378,10 @@ impl DesktopApp {
     pub(crate) fn request_visible_media(&mut self, ctx: &egui::Context) {
         use gramwave_application::library::LibraryCommand;
         let artwork_view = self.artwork_view.take();
+        self.request_custom_emoji(ctx);
         if self.settings_open {
             return;
         }
-        self.request_custom_emoji(ctx);
         if self.cache.clearing_images {
             return;
         }
@@ -474,67 +488,107 @@ impl DesktopApp {
             index,
         ));
     }
-    pub(crate) fn playlist_tracks(&self, selected: usize) -> std::sync::Arc<Vec<Track>> {
-        self.playlist_tracks_matching(selected, &self.search)
+    pub(crate) fn expire_playlist_views(&self, now: Instant) -> Option<Instant> {
+        let version = self.state.library_version();
+        let mut cache = self.playlist_cache.borrow_mut();
+        cache.retain(|entry| {
+            entry.key.library == version
+                && (self.opened_chat == Some(entry.key.id)
+                    || now.saturating_duration_since(entry.used) < RECENT_PLAYLIST_AGE)
+        });
+        cache
+            .iter()
+            .filter(|entry| self.opened_chat != Some(entry.key.id))
+            .map(|entry| entry.used + RECENT_PLAYLIST_AGE)
+            .min()
     }
-    fn playlist_cache_key(&self, selected: usize, search: &str) -> PlaylistCacheKey {
+
+    pub(crate) fn remember_closed_playlist(&self) {
+        let now = Instant::now();
+        for entry in self.playlist_cache.borrow_mut().iter_mut() {
+            if self.opened_chat == Some(entry.key.id) {
+                entry.used = now;
+            }
+        }
+    }
+
+    pub(crate) fn playlist_rows(&self, selected: usize) -> Arc<Vec<PlaylistRow>> {
         let playlist = &self.state.view().playlists[selected];
-        PlaylistCacheKey {
+        let key = PlaylistCacheKey {
             id: playlist.id,
             library: self.state.library_version(),
             filters: playlist.filters,
-            search: search.to_owned(),
+            search: self.search.clone(),
             order: self.playlist_order,
-        }
-    }
-    fn playlist_tracks_matching(
-        &self,
-        selected: usize,
-        search: &str,
-    ) -> std::sync::Arc<Vec<Track>> {
-        let p = &self.state.view().playlists[selected];
-        let key = self.playlist_cache_key(selected, search);
-        if let Some(cache) = self
-            .playlist_cache
-            .borrow()
-            .as_ref()
-            .filter(|c| c.key == key)
-        {
-            return cache.tracks.clone();
+        };
+        let now = Instant::now();
+        self.expire_playlist_views(now);
+        let mut cache = self.playlist_cache.borrow_mut();
+        if let Some(position) = cache.iter().position(|entry| entry.key == key) {
+            let mut entry = cache.remove(position);
+            entry.used = now;
+            let rows = Arc::clone(&entry.rows);
+            cache.push(entry);
+            return rows;
         }
 
-        let query = search.to_lowercase();
-        let mut ordered: Vec<_> = p
-            .tracks
-            .iter()
-            .filter(|t| p.filters[usize::from(t.kind)])
+        let query = self.search.to_lowercase();
+        let mut ordered: Vec<_> = (0..playlist.tracks.len())
+            .filter(|&source| playlist.filters[usize::from(playlist.tracks[source].kind)])
             .collect();
         if self.playlist_order == gramwave_domain::PlaylistOrder::OldestFirst {
             ordered.reverse();
         }
-        let tracks = std::sync::Arc::new(
+        let rows = Arc::new(
             ordered
                 .into_iter()
                 .enumerate()
-                .filter(|(_, t)| {
-                    query.is_empty()
-                        || format!("{} {}", t.title, t.artist)
+                .filter_map(|(index, source)| {
+                    let track = &playlist.tracks[source];
+                    (query.is_empty()
+                        || format!("{} {}", track.title, track.artist)
                             .to_lowercase()
-                            .contains(&query)
-                })
-                .map(|(index, t)| {
-                    let mut track = Track::from(t.clone());
-                    track.playlist_number = index + 1;
-                    track
+                            .contains(&query))
+                    .then(|| PlaylistRow {
+                        source,
+                        playlist_number: index + 1,
+                        library_id: track.library_id,
+                        id: track.id(),
+                    })
                 })
                 .collect(),
         );
-        *self.playlist_cache.borrow_mut() = Some(PlaylistCache {
+        if cache.len() == RECENT_PLAYLIST_VIEWS {
+            cache.remove(0);
+        }
+        cache.push(PlaylistCache {
             key,
-            tracks: std::sync::Arc::clone(&tracks),
+            rows: Arc::clone(&rows),
+            used: now,
         });
-        tracks
+        rows
     }
+
+    pub(crate) fn playlist_row_track(
+        &self,
+        selected: usize,
+        row: PlaylistRow,
+    ) -> &gramwave_application::model::Track {
+        &self.state.view().playlists[selected].tracks[row.source]
+    }
+
+    #[cfg(test)]
+    pub(crate) fn playlist_tracks(&self, selected: usize) -> Vec<Track> {
+        self.playlist_rows(selected)
+            .iter()
+            .map(|&row| {
+                let mut track: Track = self.playlist_row_track(selected, row).clone().into();
+                track.playlist_number = row.playlist_number;
+                track
+            })
+            .collect()
+    }
+
     pub(crate) fn play_playlist_from(
         &mut self,
         selected: usize,
@@ -554,7 +608,7 @@ impl DesktopApp {
         else {
             return;
         };
-        let tracks = self.playlist_tracks(selected);
+        let tracks = self.playlist_rows(selected);
         let Some(track) = tracks.get(index) else {
             return;
         };
@@ -564,7 +618,7 @@ impl DesktopApp {
             .session
             .current()
             .as_ref()
-            .is_some_and(|c| c.id() == track.id())
+            .is_some_and(|c| c.id() == track.id)
         {
             self.set_paused(!self.state.playback().state().paused());
         } else {
@@ -592,9 +646,9 @@ impl DesktopApp {
             track.into(),
         ));
     }
-    pub(crate) fn link(&self, t: &Track) {
+    pub(crate) fn link(&self, id: gramwave_domain::TrackId) {
         let Some(tg) = self.tg.clone() else { return };
-        let (chat, message) = (t.chat, t.message);
+        let (chat, message) = (id.chat, id.message);
         self.async_event(
             gramwave_application::tasks::JobClass::Interactive,
             0,

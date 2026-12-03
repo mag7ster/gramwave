@@ -2,6 +2,36 @@ use super::*;
 use crate::{App, Playlist, State};
 
 #[test]
+fn recently_closed_playlist_rows_are_reused_and_expire() {
+    let mut app = App::new_at(PathBuf::new(), true);
+    app.state = gramwave_application::AppCore::new(State {
+        playlists: (1..=5)
+            .map(|id| Playlist {
+                id,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    app.opened_chat = Some(1);
+    let first = app.playlist_rows(0);
+    app.remember_closed_playlist();
+    app.opened_chat = Some(2);
+    let second = app.playlist_rows(1);
+    assert!(Arc::ptr_eq(&first, &app.playlist_rows(0)));
+
+    let expires = app.expire_playlist_views(Instant::now()).unwrap();
+    assert_eq!(app.expire_playlist_views(expires), None);
+    assert!(Arc::ptr_eq(&second, &app.playlist_rows(1)));
+    assert!(!Arc::ptr_eq(&first, &app.playlist_rows(0)));
+
+    for selected in 1..5 {
+        app.playlist_rows(selected);
+    }
+    assert_eq!(app.playlist_cache.borrow().len(), RECENT_PLAYLIST_VIEWS);
+}
+
+#[test]
 fn playlist_search_resolves_the_selected_duplicate_occurrence() {
     let mut app = App::new_at(PathBuf::new(), true);
     let tracks = [
