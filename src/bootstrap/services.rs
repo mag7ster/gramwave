@@ -52,9 +52,9 @@ impl Services {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).ok();
             }
-            let (store, state) =
+            let (mut store, state) =
                 storage::Store::open_with_wake(&root.join("library.sqlite"), wake.clone())?;
-            let mut offline = store.offline();
+            let mut offline = store.take_offline();
             crate::adapters::offline::recover_metadata(&root.join("offline"), &mut offline);
             (Some(Box::new(store) as Box<dyn Repository>), state, offline)
         };
