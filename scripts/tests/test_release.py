@@ -49,27 +49,26 @@ class ReleaseAssemblyTests(unittest.TestCase):
             (source / f"gramwave-windows-{arch}.exe").write_bytes(arch.encode())
 
     def test_artifacts_are_collected_with_checksums_and_original_metadata(self):
-        assemble.assemble(self.work, "v1.0.0", "base", "prepared")
+        assemble.assemble(self.work, "v1.0.0", "prepared")
         sums = (self.work / "dist/SHA256SUMS").read_text().splitlines()
         self.assertEqual(len(sums), 5)
         self.assertTrue(any(line.endswith("gramwave-windows-arm64.exe") for line in sums))
-        self.assertEqual((self.work / "dist/base").read_text(), "base\n")
         self.assertEqual(len(list((self.work / "metadata").glob("*.json"))), 3)
 
     def test_differing_snapshot_fails_assembly(self):
         with self.assertRaisesRegex(SystemExit, "Unexpected gramwave bottle metadata"):
-            assemble.assemble(self.work, "v1.0.0", "base", "other")
+            assemble.assemble(self.work, "v1.0.0", "other")
 
     def test_bad_checksum_fails_assembly(self):
         bottle = next((self.work / "inputs/homebrew-arm64_linux").glob("*.tar.gz"))
         bottle.write_bytes(b"corrupt")
         with self.assertRaisesRegex(SystemExit, "Bottle checksum mismatch"):
-            assemble.assemble(self.work, "v1.0.0", "base", "prepared")
+            assemble.assemble(self.work, "v1.0.0", "prepared")
 
     def test_requested_tdlib_bottles_must_exist(self):
         (self.work / "tdlib-bottles").write_text("true\n")
         with self.assertRaisesRegex(SystemExit, "Expected one gramwave-tdlib bottle"):
-            assemble.assemble(self.work, "v1.0.0", "base", "prepared")
+            assemble.assemble(self.work, "v1.0.0", "prepared")
 
 
 class GitHubReleaseTests(unittest.TestCase):

@@ -18,11 +18,11 @@ tap=$(brew --repository "$tap_name")
 
 if [[ "$mode" == merge ]]; then
   brew bottle --merge --write --no-commit --no-all-checks "$work"/metadata/*.json
-  mkdir "$dist/Formula"
-  cp "$tap/Formula/gramwave.rb" "$dist/Formula/"
-  if compgen -G "$work/metadata/gramwave-tdlib-*.json" >/dev/null; then
-    cp "$tap/Formula/gramwave-tdlib.rb" "$dist/Formula/"
-  fi
+  git -C "$tap" add -- Formula
+  git -C "$tap" -c user.name=github-actions[bot] \
+    -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+    commit --amend --no-edit
+  git -C "$tap" bundle create "$dist/tap.bundle" -1 main
   exit
 fi
 

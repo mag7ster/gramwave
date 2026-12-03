@@ -320,7 +320,7 @@ jobs:
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           snapshot=$(git -C "$WORK/tap" rev-parse HEAD)
           test "$(git -C "$WORK/tap" rev-parse HEAD^)" = "$TAP_BASE"
-          python3 scripts/assemble-release.py "$WORK" "$TAG" "$TAP_BASE" "$snapshot"
+          python3 scripts/assemble-release.py "$WORK" "$TAG" "$snapshot"
       - name: Merge Homebrew bottle metadata
         run: |
           sudo chown 1000:1000 "$WORK/dist"
@@ -414,14 +414,25 @@ jobs:
           run-id: ${{ inputs.promote_run }}
           name: verified-release
           path: ${{ env.WORK }}/dist
+      - name: Check out the current Homebrew tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: mag7ster/homebrew-gramwave
+          ref: main
+          path: .release-tap
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/apply-homebrew-update
+        with:
+          tap: .release-tap
+          bundle: ${{ env.WORK }}/dist/tap.bundle
       - name: Check tap before publishing
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         shell: bash
         run: |
           : "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN in the release-publish environment}"
-          python3 scripts/stage-homebrew-tap.py "$TAG"
-          git -C "$WORK/tap" -c credential.helper= \
+          git -C .release-tap -c credential.helper= \
             -c 'credential.helper=!gh auth git-credential' push --dry-run origin HEAD:refs/heads/main
       - name: Verify the published packages
         id: release
@@ -441,5 +452,5 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         shell: bash
         run: |
-          git -C "$WORK/tap" -c credential.helper= \
+          git -C .release-tap -c credential.helper= \
             -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
