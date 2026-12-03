@@ -1,0 +1,41 @@
+name: Windows TDLib cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/actions/setup-windows-tdlib/action.yml
+      - .github/workflows/windows-tdlib-cache.yml
+      - packaging/windows-tdlib/**
+  schedule:
+    # GitHub evicts caches after seven days without access.
+    - cron: '23 5 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: windows-tdlib-cache-${{ github.ref }}
+
+jobs:
+  cache:
+    name: TDLib (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: .release-tools
+          sparse-checkout: |
+            .github/actions/setup-windows-tdlib
+            packaging/windows-tdlib
+          persist-credentials: false
+      - uses: ./.release-tools/.github/actions/setup-windows-tdlib
+        with:
+          runner-image: ${{ matrix.runner }}
+          target: ${{ runner.arch == 'ARM64' && 'aarch64-pc-windows-msvc' || 'x86_64-pc-windows-msvc' }}
+          architecture: ${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}

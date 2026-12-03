@@ -1,0 +1,48 @@
+name: Set up Windows TDLib
+description: Restore or build the pinned static TDLib installation
+inputs:
+  runner-image:
+    description: Runner label used in the cache key
+    required: true
+  target:
+    description: Rust target triple
+    required: true
+  architecture:
+    description: MSVC architecture
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      id: tdlib-cache
+      with:
+        path: ${{ runner.temp }}/gramwave-tdlib
+        key: tdlib-static-${{ inputs.runner-image }}-${{ inputs.target }}-${{ hashFiles('.release-tools/packaging/windows-tdlib/**', '.release-tools/.github/actions/setup-windows-tdlib/action.yml') }}
+    - if: steps.tdlib-cache.outputs.cache-hit != 'true'
+      name: Check out the pinned vcpkg registry
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: microsoft/vcpkg
+        ref: 19780d9cdf84d0944cf9a318666703b89ab6629c
+        path: .release-tools/vcpkg
+        persist-credentials: false
+    - if: steps.tdlib-cache.outputs.cache-hit != 'true'
+      name: Build and install static TDLib
+      working-directory: .release-tools/packaging/windows-tdlib
+      shell: pwsh
+      env:
+        VCPKG_ROOT: ${{ github.workspace }}/.release-tools/vcpkg
+        TDLIB_PRESET: windows-${{ inputs.architecture }}
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        cmake --preset $env:TDLIB_PRESET
+        cmake --build --preset $env:TDLIB_PRESET
+        cmake --install "$env:RUNNER_TEMP/tdlib-build" --config Release
+    - if: steps.tdlib-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/gramwave-tdlib
+        key: ${{ steps.tdlib-cache.outputs.cache-primary-key }}
+    - name: Export the TDLib prefix for Cargo
+      shell: pwsh
+      run: '"GRAMWAVE_TDLIB_DIR=$env:RUNNER_TEMP/gramwave-tdlib" >> $env:GITHUB_ENV'

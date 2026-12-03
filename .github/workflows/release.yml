@@ -35,6 +35,9 @@ concurrency:
   group: ${{ (github.event_name == 'push' || inputs.promote_run != '') && 'publish-release' || format('check-release-{0}-{1}', github.ref, inputs.target) }}
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_run == '' }}
 
+env:
+  BREW_IMAGE: ghcr.io/homebrew/brew:7.0.16@sha256:af4248b6688e954119fc2f61fbd8a26ea85d309df91ac065913d423c57a04549
+
 jobs:
   source:
     if: github.event_name == 'push' || (github.ref_type == 'branch' && inputs.promote_run == '')
@@ -57,9 +60,9 @@ jobs:
           CHECK_TAP_COMMIT: ${{ inputs.tap_commit }}
         run: |
           if [[ -n "$CANDIDATE_COMMIT" && -z "$TAG" ]]; then
-            python3 scripts/homebrew-release.py candidate "$CANDIDATE_COMMIT"
+            python3 scripts/release-source.py candidate "$CANDIDATE_COMMIT"
           elif [[ -n "$TAG" && -z "$CANDIDATE_COMMIT" ]]; then
-            python3 scripts/homebrew-release.py source "$TAG"
+            python3 scripts/release-source.py source "$TAG"
           else
             echo "Supply exactly one tag or commit"
             exit 1
@@ -79,117 +82,119 @@ jobs:
     with:
       ref: ${{ needs.source.outputs.commit }}
 
-  homebrew:
-    if: github.event_name == 'push' || inputs.target == 'all'
-    name: Homebrew (${{ matrix.arch }})
+  prepare-homebrew:
+    if: github.event_name == 'push' || inputs.target != 'windows'
+    name: Prepare Homebrew formulae
     needs: source
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64_linux
-            runner: ubuntu-24.04
-            platform: linux/amd64
-          - arch: arm64_linux
-            runner: ubuntu-24.04-arm
-            platform: linux/arm64
-    timeout-minutes: 90
-    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
-    env:
-      TAG: ${{ needs.source.outputs.tag }}
-      BREW_IMAGE: ghcr.io/homebrew/brew:7.0.16@sha256:af4248b6688e954119fc2f61fbd8a26ea85d309df91ac065913d423c57a04549
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.targets.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
-      - name: Prepare formula
+      - name: Select Homebrew platforms
+        id: targets
         env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          matrix=$(jq -ce --arg target "$TARGET" '
+            map(select($target != "macos" or (has("platform") | not))) | { include: . }
+          ' packaging/homebrew-targets.json)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - name: Prepare the tap snapshot
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
           TAP_BASE: ${{ needs.source.outputs.tap }}
           CANDIDATE_COMMIT: ${{ inputs.commit }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
+          BUILD_LINUX: ${{ github.event_name == 'push' || inputs.target == 'all' }}
         run: |
-          python3 scripts/homebrew-release.py prepare "$TAG"
-          sudo chown 1000:1000 "$WORK/dist"
-      - name: Build bottles
+          work="$RUNNER_TEMP/homebrew-release"
+          mkdir "$work"
+          sudo chown 1000:1000 "$work"
+          docker run --rm -e TAP_BASE -e CANDIDATE_COMMIT -e DRY_RUN -e BUILD_LINUX \
+            -v "$PWD:/repo:ro" -v "$work:/work" "$BREW_IMAGE" \
+            bash /repo/scripts/prepare-homebrew.sh "$TAG"
+      - name: Store the prepared tap
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: prepared-tap
+          path: |
+            ${{ runner.temp }}/homebrew-release/tap.bundle
+            ${{ runner.temp }}/homebrew-release/tdlib-bottles
+          overwrite: true
+          if-no-files-found: error
+
+  homebrew:
+    if: github.event_name == 'push' || inputs.target != 'windows'
+    name: Homebrew (${{ matrix.arch }})
+    needs: [source, prepare-homebrew]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare-homebrew.outputs.targets) }}
+    timeout-minutes: 90
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
+    env:
+      TAG: ${{ needs.source.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set the Homebrew workspace
+        run: |
+          echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
+          echo "DIST=$RUNNER_TEMP/homebrew-release/dist" >> "$GITHUB_ENV"
+      - name: Fetch the prepared tap
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: prepared-tap
+          path: ${{ env.WORK }}
+      - name: Restore the prepared formulae
+        run: |
+          git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
+          mkdir "$WORK/dist"
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
+      - name: Prepare Telegram build credentials
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
           TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
-        shell: bash
         run: |
-          set -u
           if [[ "$DRY_RUN" == true ]]; then
             TELEGRAM_CONFIG=$(printf '1\n%032d' 0)
           fi
           : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
-          printf '%s\n' "$TELEGRAM_CONFIG" |
-            docker run --rm -i --platform ${{ matrix.platform }} \
-              -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
-              "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }}
-      - name: Verify fresh installation
+          umask 077
+          printf '%s\n' "$TELEGRAM_CONFIG" > "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Build bottles in the pinned Homebrew container
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -i --platform ${{ matrix.platform }} \
+            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist" \
+            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Build the macOS bottle
+        if: runner.os == 'macOS'
+        run: bash scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Remove Telegram build credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Verify installation in a fresh container
+        if: runner.os == 'Linux'
         run: |
           docker run --rm --platform ${{ matrix.platform }} \
-            -v "$WORK:/work:ro" -v "$WORK/dist:/dist:ro" \
-            "$BREW_IMAGE" /bin/bash /work/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
-      - name: Record checksums
-        working-directory: ${{ env.WORK }}/dist
-        run: |
-          sudo chown "$(id -u):$(id -g)" .
-          sha256sum -- *.bottle.tar.gz > SHA256SUMS
-      - name: Store verified bottles and formulae
+            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist:ro" \
+            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
+      - name: Verify the installed macOS bottle
+        if: runner.os == 'macOS'
+        run: bash scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
+      - name: Store verified bottles and metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: homebrew-${{ matrix.arch }}
           overwrite: true
-          path: ${{ env.WORK }}/dist/
-          if-no-files-found: error
-          compression-level: 0
-
-  homebrew-macos:
-    if: github.event_name == 'push' || inputs.target != 'windows'
-    name: Homebrew (arm64_sequoia)
-    needs: source
-    runs-on: macos-15
-    timeout-minutes: 90
-    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
-    env:
-      TAG: ${{ needs.source.outputs.tag }}
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: |
-          echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
-          echo "DIST=$RUNNER_TEMP/homebrew-release/dist" >> "$GITHUB_ENV"
-      - name: Prepare formula
-        env:
-          TAP_BASE: ${{ needs.source.outputs.tap }}
-          CANDIDATE_COMMIT: ${{ inputs.commit }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-        run: python3 scripts/homebrew-release.py prepare "$TAG"
-      - name: Build bottle
-        env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
-        run: |
-          if [[ "$DRY_RUN" == true ]]; then
-            TELEGRAM_CONFIG=$(printf '1\n%032d' 0)
-          fi
-          : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
-          printf '%s\n' "$TELEGRAM_CONFIG" |
-            bash "$WORK/homebrew-bottle.sh" build "$TAG" arm64_sequoia
-      - name: Verify the poured bottle
-        run: bash "$WORK/homebrew-bottle.sh" verify "$TAG" arm64_sequoia
-      - name: Record checksums
-        working-directory: ${{ env.DIST }}
-        run: shasum -a 256 -- *.bottle.tar.gz > SHA256SUMS
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: homebrew-arm64_sequoia
           path: ${{ env.DIST }}/
-          overwrite: true
           if-no-files-found: error
           compression-level: 0
 
@@ -219,18 +224,21 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: rustup target add --toolchain stable ${{ matrix.target }}
-      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        id: tdlib-cache
+      - name: Check out the workflow's Windows tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          path: ${{ runner.temp }}/gramwave-tdlib
-          key: tdlib-static-${{ matrix.runner }}-${{ matrix.target }}-${{ hashFiles('scripts/windows-tdlib.ps1') }}
-      - shell: pwsh
-        run: ./scripts/windows-tdlib.ps1 -Architecture ${{ matrix.arch }}
-      - if: steps.tdlib-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: |
+            .github/actions/setup-windows-tdlib
+            packaging/windows-tdlib
+            scripts
+          persist-credentials: false
+      - uses: ./.release-tools/.github/actions/setup-windows-tdlib
         with:
-          path: ${{ runner.temp }}/gramwave-tdlib
-          key: ${{ steps.tdlib-cache.outputs.cache-primary-key }}
+          runner-image: ${{ matrix.runner }}
+          target: ${{ matrix.target }}
+          architecture: ${{ matrix.arch }}
       - if: inputs.target == 'windows'
         shell: pwsh
         env:
@@ -240,12 +248,17 @@ jobs:
         run: |
           cargo +stable clippy --workspace --locked --target ${{ matrix.target }} --all-targets --no-default-features --features audio,webm-emoji,telegram,dx12 -- -D warnings
           cargo +stable test --workspace --locked --target ${{ matrix.target }} --no-default-features --features audio,webm-emoji,telegram,dx12,native-tests -- --test-threads=1
-      - shell: pwsh
+      - name: Build Windows executable
+        shell: pwsh
         env:
-          TAG: ${{ needs.source.outputs.tag }}
           DRY_RUN: ${{ github.event_name != 'push' }}
           TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
-        run: ./scripts/windows-release.ps1 -Target ${{ matrix.target }} -Architecture ${{ matrix.arch }} -Tag $env:TAG
+        run: ./.release-tools/scripts/windows-release.ps1 -Target ${{ matrix.target }} -Architecture ${{ matrix.arch }}
+      - name: Verify Windows executable
+        shell: pwsh
+        env:
+          TAG: ${{ needs.source.outputs.tag }}
+        run: ./.release-tools/scripts/verify-windows-package.ps1 -Architecture ${{ matrix.arch }} -Tag $env:TAG
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-${{ matrix.arch }}
@@ -255,13 +268,15 @@ jobs:
           compression-level: 0
 
   assemble:
-    needs: [source, ci, homebrew, homebrew-macos, windows]
+    name: Assemble verified release
+    needs: [source, ci, prepare-homebrew, homebrew, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       artifact: ${{ steps.artifact.outputs.artifact-id }}
     env:
       TAG: ${{ needs.source.outputs.tag }}
+      TAP_BASE: ${{ needs.source.outputs.tap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -271,7 +286,22 @@ jobs:
         with:
           pattern: '{homebrew-*,windows-*}'
           path: ${{ env.WORK }}/inputs
-      - run: python3 scripts/homebrew-release.py merge "$TAG"
+      - name: Fetch the prepared tap
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: prepared-tap
+          path: ${{ env.WORK }}
+      - name: Check and collect packages
+        run: |
+          git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
+          snapshot=$(git -C "$WORK/tap" rev-parse HEAD)
+          test "$(git -C "$WORK/tap" rev-parse HEAD^)" = "$TAP_BASE"
+          python3 scripts/assemble-release.py "$WORK" "$TAG" "$TAP_BASE" "$snapshot"
+      - name: Merge Homebrew bottle metadata
+        run: |
+          sudo chown 1000:1000 "$WORK/dist"
+          docker run --rm -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
+            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh merge "$TAG"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: artifact
         with:
@@ -300,10 +330,31 @@ jobs:
         with:
           artifact-ids: ${{ needs.assemble.outputs.artifact }}
           path: ${{ env.WORK }}/dist
-      - name: Publish GitHub pre-release
+      - name: Find the release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/homebrew-release.py prerelease "$TAG"
+        run: |
+          state=$(python3 scripts/github-release-assets.py state "$TAG")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Create the pre-release draft
+        if: steps.release.outputs.state == 'missing'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$TAG" --verify-tag --draft --prerelease --generate-notes --title "Gramwave ${TAG#v}"
+      - name: Check and upload draft assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/github-release-assets.py upload "$TAG"
+      - name: Publish the pre-release
+        if: steps.release.outputs.state == 'missing' || steps.release.outputs.state == 'draft'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false --prerelease --latest=false
+      - name: Verify public downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/github-release-assets.py verify "$TAG"
 
   promote:
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.promote_run != ''
@@ -345,13 +396,22 @@ jobs:
         shell: bash
         run: |
           : "${GH_TOKEN:?Set HOMEBREW_TAP_TOKEN in the release-publish environment}"
-          python3 scripts/homebrew-release.py stage "$TAG"
+          python3 scripts/stage-homebrew-tap.py "$TAG"
           git -C "$WORK/tap" -c credential.helper= \
             -c 'credential.helper=!gh auth git-credential' push --dry-run origin HEAD:refs/heads/main
-      - name: Promote GitHub Release
+      - name: Verify the published packages
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/homebrew-release.py promote "$TAG"
+        run: |
+          python3 scripts/github-release-assets.py verify "$TAG"
+          state=$(python3 scripts/github-release-assets.py state "$TAG")
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+      - name: Promote GitHub Release
+        if: steps.release.outputs.state == 'prerelease'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --prerelease=false --latest
       - name: Update Homebrew tap
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}

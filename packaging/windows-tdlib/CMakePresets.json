@@ -1,0 +1,51 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-static",
+      "hidden": true,
+      "binaryDir": "$env{RUNNER_TEMP}/tdlib-build",
+      "toolchainFile": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+      "installDir": "$env{RUNNER_TEMP}/gramwave-tdlib",
+      "cacheVariables": {
+        "VCPKG_BOOTSTRAP_OPTIONS": "-disableMetrics",
+        "VCPKG_HOST_TRIPLET": "x64-windows-static",
+        "CMAKE_MSVC_RUNTIME_LIBRARY": "MultiThreaded",
+        "CMAKE_POLICY_DEFAULT_CMP0091": "NEW",
+        "BUILD_TESTING": "OFF",
+        "TD_ENABLE_LTO": "OFF",
+        "TD_ENABLE_MULTI_PROCESSOR_COMPILATION": "ON",
+        "TD_INSTALL_SHARED_LIBRARIES": "OFF"
+      }
+    },
+    {
+      "name": "windows-x64",
+      "inherits": "windows-static",
+      "architecture": "x64",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "x64-windows-static"
+      }
+    },
+    {
+      "name": "windows-arm64",
+      "inherits": "windows-static",
+      "architecture": "ARM64",
+      "cacheVariables": {
+        "VCPKG_TARGET_TRIPLET": "arm64-windows-static"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-x64",
+      "configurePreset": "windows-x64",
+      "configuration": "Release",
+      "jobs": 2
+    },
+    {
+      "name": "windows-arm64",
+      "inherits": "windows-x64",
+      "configurePreset": "windows-arm64"
+    }
+  ]
+}
