@@ -46,7 +46,6 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
       commit: ${{ steps.revision.outputs.commit }}
-      tap: ${{ steps.tap.outputs.commit }}
     env:
       TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
       CANDIDATE_COMMIT: ${{ inputs.commit }}
@@ -103,6 +102,43 @@ jobs:
             exit 1
           fi
           echo "tag=$expected" >> "$GITHUB_OUTPUT"
+
+  ci:
+    if: github.event_name == 'push' || inputs.target == 'all'
+    needs: source
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.source.outputs.commit }}
+
+  ports:
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'windows'
+    needs: source
+    uses: ./.github/workflows/ports.yml
+    with:
+      ref: ${{ needs.source.outputs.commit }}
+      windows-only: ${{ inputs.target == 'windows' }}
+
+  prepare-homebrew:
+    if: github.event_name == 'push' || inputs.target != 'windows'
+    name: Prepare Homebrew formulae
+    needs: source
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.targets.outputs.matrix }}
+      tap: ${{ steps.tap.outputs.commit }}
+    env:
+      TAP_NAME: mag7ster/gramwave
+      TAG: ${{ needs.source.outputs.tag }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_FROM_API: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Pin the tap revision
         id: tap
         env:
@@ -117,54 +153,20 @@ jobs:
             commit=${revision%%$'\t'*}
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
-
-  ci:
-    if: github.event_name == 'push' || inputs.target == 'all'
-    needs: source
-    uses: ./.github/workflows/ci.yml
-    with:
-      ref: ${{ needs.source.outputs.commit }}
-
-  ports:
-    if: github.event_name == 'push' || inputs.target == 'all'
-    needs: source
-    uses: ./.github/workflows/ports.yml
-    with:
-      ref: ${{ needs.source.outputs.commit }}
-
-  prepare-homebrew:
-    if: github.event_name == 'push' || inputs.target != 'windows'
-    name: Prepare Homebrew formulae
-    needs: source
-    runs-on: ubuntu-24.04
-    defaults:
-      run:
-        shell: bash
-    timeout-minutes: 10
-    outputs:
-      targets: ${{ steps.targets.outputs.matrix }}
-    env:
-      TAP_NAME: mag7ster/gramwave
-      TAP_BASE: ${{ needs.source.outputs.tap }}
-      TAG: ${{ needs.source.outputs.tag }}
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_FROM_API: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
       - name: Select Homebrew platforms
         id: targets
         env:
           TARGET: ${{ inputs.target }}
         run: |
           matrix=$(jq -ce --arg target "$TARGET" '
-            map(select($target != "macos" or (has("platform") | not))) | { include: . }
+            map(select($target != "macos" or .os == "macos")) | { include: . }
           ' packaging/homebrew-targets.json)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - name: Use Homebrew from the Ubuntu runner
         run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
       - name: Check out the pinned tap revision
+        env:
+          TAP_BASE: ${{ steps.tap.outputs.commit }}
         run: |
           brew tap "$TAP_NAME"
           brew trust --tap "$TAP_NAME"
@@ -197,7 +199,7 @@ jobs:
           rebuild=$(brew info --json=v2 "$TAP_NAME/gramwave-tdlib" |
             jq -r --slurpfile targets packaging/homebrew-targets.json '
               .formulae[0].bottle.stable.files as $bottles |
-              any($targets[0][] | select(has("platform")); $bottles[.arch] == null)
+              any($targets[0][] | select(.os == "linux"); $bottles[.arch] == null)
             ')
           echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
       - name: Bump TDLib when a Linux bottle is missing
@@ -321,9 +323,6 @@ jobs:
           compression-level: 0
 
   windows:
-    if: >-
-      ${{ !cancelled() && needs.source.result == 'success' &&
-      (needs.ports.result == 'success' || inputs.target == 'windows') }}
     needs: [source, ports]
     name: Windows (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -332,20 +331,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-          - arch: arm64
-            runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
+        include: ${{ fromJSON(needs.ports.outputs.windows) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: rustup toolchain install stable --profile minimal
       - run: rustup target add --toolchain stable ${{ matrix.target }}
       - name: Check out the workflow's Windows tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -363,15 +356,6 @@ jobs:
           runner-image: ${{ matrix.runner }}
           target: ${{ matrix.target }}
           architecture: ${{ matrix.arch }}
-      - if: inputs.target == 'windows'
-        shell: pwsh
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
-          CARGO_INCREMENTAL: '0'
-          CARGO_PROFILE_TEST_DEBUG: '0'
-        run: |
-          cargo +stable clippy --workspace --locked --target ${{ matrix.target }} --all-targets --no-default-features --features audio,webm-emoji,telegram,dx12 -- -D warnings
-          cargo +stable test --workspace --locked --target ${{ matrix.target }} --no-default-features --features audio,webm-emoji,telegram,dx12,native-tests -- --test-threads=1
       - name: Compile the Windows icon resource
         shell: pwsh
         run: llvm-rc /I assets /fo "$env:RUNNER_TEMP/gramwave.res" .release-tools/packaging/windows/gramwave.rc
@@ -423,7 +407,7 @@ jobs:
       artifact: ${{ steps.artifact.outputs.artifact-id }}
     env:
       TAG: ${{ needs.source.outputs.tag }}
-      TAP_BASE: ${{ needs.source.outputs.tap }}
+      TAP_BASE: ${{ needs.prepare-homebrew.outputs.tap }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
