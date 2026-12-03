@@ -19,7 +19,7 @@ on:
         type: string
         required: false
       target:
-        description: Packages to rehearse
+        description: Release checks to run
         type: choice
         options: [all, homebrew-formula, macos, windows]
         default: all
@@ -266,6 +266,7 @@ jobs:
       - name: Build the standalone Windows executable
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
         env:
+          GOARCH: ${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
           RUSTUP_TOOLCHAIN: stable
           GRAMWAVE_TELEGRAM_CONFIG: ${{ runner.temp }}/gramwave-telegram.conf
         with:
