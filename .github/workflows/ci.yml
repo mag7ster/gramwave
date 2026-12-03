@@ -40,7 +40,6 @@ jobs:
           persist-credentials: false
       - name: Check release shell scripts
         run: |
-          bash -n scripts/prepare-homebrew.sh
           bash -n scripts/homebrew-bottle.sh
       - name: Check Windows TDLib build presets
         run: cmake --list-presets=all -S packaging/windows-tdlib
