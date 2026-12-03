@@ -44,29 +44,79 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      tag: ${{ steps.source.outputs.tag }}
-      commit: ${{ steps.source.outputs.commit }}
-      tap: ${{ steps.source.outputs.tap }}
+      tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.revision.outputs.commit }}
+      tap: ${{ steps.tap.outputs.commit }}
+    env:
+      TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
+      CANDIDATE_COMMIT: ${{ inputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Resolve and validate source tag
-        id: source
-        env:
-          TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || '' }}
-          CANDIDATE_COMMIT: ${{ inputs.commit }}
-          CHECK_TAP_COMMIT: ${{ inputs.tap_commit }}
+      - name: Require exactly one tag or commit
+        shell: bash
         run: |
-          if [[ -n "$CANDIDATE_COMMIT" && -z "$TAG" ]]; then
-            python3 scripts/release-source.py candidate "$CANDIDATE_COMMIT"
-          elif [[ -n "$TAG" && -z "$CANDIDATE_COMMIT" ]]; then
-            python3 scripts/release-source.py source "$TAG"
-          else
-            echo "Supply exactly one tag or commit"
+          if [[ -z "$TAG" && -z "$CANDIDATE_COMMIT" || -n "$TAG" && -n "$CANDIDATE_COMMIT" ]]; then
+            echo "Supply exactly one tag or commit" >&2
             exit 1
           fi
+      - name: Resolve the release tag on main
+        id: tagged
+        if: env.TAG != ''
+        shell: bash
+        run: |
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          if [[ "$GITHUB_EVENT_NAME" == push && "$commit" != "$(git rev-parse HEAD)" ]]; then
+            echo "$TAG moved after the workflow was triggered" >&2
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+      - name: Validate the rehearsal commit
+        if: env.CANDIDATE_COMMIT != ''
+        shell: bash
+        run: |
+          [[ "$CANDIDATE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$CANDIDATE_COMMIT" != "$(git rev-parse HEAD)" ]]; then
+            git merge-base --is-ancestor "$CANDIDATE_COMMIT" origin/main
+          fi
+      - name: Check out the selected release source
+        id: revision
+        env:
+          COMMIT: ${{ steps.tagged.outputs.commit || env.CANDIDATE_COMMIT }}
+        run: |
+          git checkout --detach "$COMMIT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+      - name: Verify the Cargo package version
+        id: version
+        shell: bash
+        run: |
+          version=$(cargo +stable metadata --format-version 1 --no-deps --offline |
+            jq -er --arg manifest "$PWD/Cargo.toml" '.packages[] | select(.manifest_path == $manifest) | .version')
+          expected="v$version"
+          [[ "$expected" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ -n "$TAG" && "$TAG" != "$expected" ]]; then
+            echo "Cargo package version $version does not match $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$expected" >> "$GITHUB_OUTPUT"
+      - name: Pin the tap revision
+        id: tap
+        env:
+          TAP_OVERRIDE: ${{ inputs.tap_commit }}
+        shell: bash
+        run: |
+          if [[ -n "$TAP_OVERRIDE" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$TAP_OVERRIDE" =~ ^[a-f0-9]{40}$ ]]
+            commit="$TAP_OVERRIDE"
+          else
+            revision=$(git ls-remote --exit-code https://github.com/mag7ster/homebrew-gramwave.git refs/heads/main)
+            commit=${revision%%$'\t'*}
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
   ci:
     if: github.event_name == 'push' || inputs.target == 'all'
@@ -87,9 +137,18 @@ jobs:
     name: Prepare Homebrew formulae
     needs: source
     runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 10
     outputs:
       targets: ${{ steps.targets.outputs.matrix }}
+    env:
+      TAP_NAME: mag7ster/gramwave
+      TAP_BASE: ${{ needs.source.outputs.tap }}
+      TAG: ${{ needs.source.outputs.tag }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_FROM_API: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -103,27 +162,66 @@ jobs:
             map(select($target != "macos" or (has("platform") | not))) | { include: . }
           ' packaging/homebrew-targets.json)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-      - name: Prepare the tap snapshot
-        env:
-          TAG: ${{ needs.source.outputs.tag }}
-          TAP_BASE: ${{ needs.source.outputs.tap }}
-          CANDIDATE_COMMIT: ${{ inputs.commit }}
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          BUILD_LINUX: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'homebrew-formula' }}
+      - name: Use Homebrew from the Ubuntu runner
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+      - name: Check out the pinned tap revision
         run: |
-          work="$RUNNER_TEMP/homebrew-release"
-          mkdir "$work"
-          sudo chown 1000:1000 "$work"
-          docker run --rm -e TAP_BASE -e CANDIDATE_COMMIT -e DRY_RUN -e BUILD_LINUX \
-            -v "$PWD:/repo:ro" -v "$work:/work" "$BREW_IMAGE" \
-            bash /repo/scripts/prepare-homebrew.sh "$TAG"
+          brew tap "$TAP_NAME"
+          brew trust --tap "$TAP_NAME"
+          tap=$(brew --repository "$TAP_NAME")
+          git -C "$tap" fetch origin "$TAP_BASE"
+          git -C "$tap" switch --force-create main "$TAP_BASE"
+      - name: Select the Homebrew package version
+        id: version
+        env:
+          REHEARSAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          current=$(brew info --json=v2 "$TAP_NAME/gramwave" | jq -er '.formulae[0].versions.stable')
+          version=$(jq -ner --arg requested "${TAG#v}" --arg current "$current" --arg rehearsal "$REHEARSAL" '
+            def parts: split(".") | map(tonumber);
+            if ($requested | parts) > ($current | parts) then $requested
+            elif $rehearsal == "true" and $requested == $current then $requested + ".1"
+            else error("v\($requested) must be newer than the tap version v\($current)")
+            end
+          ')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Update the Gramwave formula
+        env:
+          SOURCE_URL: ${{ github.event_name == 'workflow_dispatch' && format('https://github.com/mag7ster/gramwave/archive/{0}.tar.gz', needs.source.outputs.commit) || format('https://github.com/mag7ster/gramwave/archive/refs/tags/{0}.tar.gz', needs.source.outputs.tag) }}
+          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
+        run: brew bump-formula-pr --write-only --no-audit --url="$SOURCE_URL" --version="$PACKAGE_VERSION" "$TAP_NAME/gramwave"
+      - name: Check for existing Linux TDLib bottles
+        id: tdlib
+        if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'homebrew-formula'
+        run: |
+          rebuild=$(brew info --json=v2 "$TAP_NAME/gramwave-tdlib" |
+            jq -r --slurpfile targets packaging/homebrew-targets.json '
+              .formulae[0].bottle.stable.files as $bottles |
+              any($targets[0][] | select(has("platform")); $bottles[.arch] == null)
+            ')
+          echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
+      - name: Bump TDLib when a Linux bottle is missing
+        if: steps.tdlib.outputs.rebuild == 'true'
+        run: brew bump-revision --write-only --remove-bottle-block "$TAP_NAME/gramwave-tdlib"
+      - name: Bundle the prepared tap
+        env:
+          BUILD_TDLIB: ${{ steps.tdlib.outputs.rebuild || 'false' }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          mkdir prepared-tap
+          tap=$(brew --repository "$TAP_NAME")
+          git -C "$tap" add -- Formula
+          git -C "$tap" commit --allow-empty -m "Package Gramwave ${TAG#v}"
+          git -C "$tap" bundle create "$PWD/prepared-tap/tap.bundle" main
+          printf '%s\n' "$BUILD_TDLIB" > prepared-tap/tdlib-bottles
       - name: Store the prepared tap
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: prepared-tap
-          path: |
-            ${{ runner.temp }}/homebrew-release/tap.bundle
-            ${{ runner.temp }}/homebrew-release/tdlib-bottles
+          path: prepared-tap/
           overwrite: true
           if-no-files-found: error
 
@@ -155,8 +253,16 @@ jobs:
       - name: Restore the prepared formulae
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
-          mkdir "$WORK/dist"
+          mkdir "$DIST"
           if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
+      - name: Select a Python version supported by Ansible
+        if: runner.os == 'macOS'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Install Ansible on macOS
+        if: runner.os == 'macOS'
+        run: pipx install --python "$(command -v python)" ansible-core==2.21.5
       - name: Prepare Telegram build credentials
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
@@ -168,27 +274,43 @@ jobs:
           : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
           umask 077
           printf '%s\n' "$TELEGRAM_CONFIG" > "$RUNNER_TEMP/gramwave-telegram.conf"
-      - name: Build bottles in the pinned Homebrew container
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$RUNNER_TEMP/gramwave-telegram.conf"; fi
+      - name: Start the pinned Linux build environment
+        id: build-container
         if: runner.os == 'Linux'
         run: |
-          docker run --rm -i --platform ${{ matrix.platform }} \
-            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist" \
-            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
-      - name: Build the macOS bottle
-        if: runner.os == 'macOS'
-        run: bash scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
+          docker run --detach --rm --name gramwave-homebrew --platform ${{ matrix.platform }} \
+            -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_INSTALL_CLEANUP=1 -e HOMEBREW_MAKE_JOBS=4 \
+            --workdir /work/dist -e HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG=/telegram.conf \
+            -v "$WORK:/work:ro" -v "$DIST:/work/dist" -v "$RUNNER_TEMP/gramwave-telegram.conf:/telegram.conf:ro" \
+            "$BREW_IMAGE" sleep infinity
+      - name: Build the release bottles
+        env:
+          BOTTLE_ARCH: ${{ matrix.arch }}
+          BOTTLE_MODE: build
+          HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG: ${{ runner.temp }}/gramwave-telegram.conf
+        run: ansible-playbook -i localhost, packaging/homebrew/bottles.yml
+      - name: Stop the build container
+        if: always() && steps.build-container.outcome == 'success'
+        run: docker rm --force gramwave-homebrew
       - name: Remove Telegram build credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/gramwave-telegram.conf"
-      - name: Verify installation in a fresh container
+      - name: Start a fresh Linux environment for the install test
+        id: verify-container
         if: runner.os == 'Linux'
         run: |
-          docker run --rm --platform ${{ matrix.platform }} \
-            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist:ro" \
-            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
-      - name: Verify the installed macOS bottle
-        if: runner.os == 'macOS'
-        run: bash scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
+          docker run --detach --rm --name gramwave-homebrew --platform ${{ matrix.platform }} \
+            -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_INSTALL_CLEANUP=1 -e HOMEBREW_MAKE_JOBS=4 \
+            -v "$WORK:/work:ro" "$BREW_IMAGE" sleep infinity
+      - name: Verify the installed bottles
+        env:
+          BOTTLE_ARCH: ${{ matrix.arch }}
+          BOTTLE_MODE: verify
+        run: ansible-playbook -i localhost, packaging/homebrew/bottles.yml
+      - name: Stop the installation test container
+        if: always() && steps.verify-container.outcome == 'success'
+        run: docker rm --force gramwave-homebrew
       - name: Store verified bottles and metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -316,16 +438,21 @@ jobs:
           name: prepared-tap
           path: ${{ env.WORK }}
       - name: Check and collect packages
+        shell: bash
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           snapshot=$(git -C "$WORK/tap" rev-parse HEAD)
           test "$(git -C "$WORK/tap" rev-parse HEAD^)" = "$TAP_BASE"
-          python3 scripts/assemble-release.py "$WORK" "$TAG" "$snapshot"
-      - name: Merge Homebrew bottle metadata
-        run: |
-          sudo chown 1000:1000 "$WORK/dist"
-          docker run --rm -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
-            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh merge "$TAG"
+          echo "TAP_SNAPSHOT=$snapshot" >> "$GITHUB_ENV"
+      - name: Validate and stage release packages
+        run: ansible-playbook -i localhost, packaging/release/assemble.yml
+      - name: Write release checksums
+        shell: bash
+        working-directory: ${{ env.WORK }}/dist
+        run: sha256sum -- *.tar.gz *.exe | LC_ALL=C sort -k2 > SHA256SUMS
+      - uses: ./.github/actions/merge-homebrew-bottles
+        with:
+          work: ${{ env.WORK }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: artifact
         with:
@@ -356,29 +483,36 @@ jobs:
           path: ${{ env.WORK }}/dist
       - name: Find the release
         id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          state=$(python3 scripts/github-release-assets.py state "$TAG")
-          echo "state=$state" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: state
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
       - name: Create the pre-release draft
         if: steps.release.outputs.state == 'missing'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" --verify-tag --draft --prerelease --generate-notes --title "Gramwave ${TAG#v}"
       - name: Check and upload draft assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/github-release-assets.py upload "$TAG"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: upload
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
       - name: Publish the pre-release
         if: steps.release.outputs.state == 'missing' || steps.release.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false --prerelease --latest=false
       - name: Verify public downloads
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/github-release-assets.py verify "$TAG"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: verify
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
 
   promote:
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.promote_run != ''
@@ -436,12 +570,12 @@ jobs:
             -c 'credential.helper=!gh auth git-credential' push --dry-run origin HEAD:refs/heads/main
       - name: Verify the published packages
         id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 scripts/github-release-assets.py verify "$TAG"
-          state=$(python3 scripts/github-release-assets.py state "$TAG")
-          echo "state=$state" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: verify
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
       - name: Promote GitHub Release
         if: steps.release.outputs.state == 'prerelease'
         env:

@@ -1,0 +1,38 @@
+- name: Require the expected checksum for uploaded assets
+  ansible.builtin.assert:
+    that: asset.digest == 'sha256:' ~ expected.stat.checksum
+    fail_msg: "GitHub Release checksum mismatch for {{ asset_name }}"
+  when: asset.state | default('missing') == 'uploaded'
+
+- name: Allow missing and incomplete assets only while uploading to a draft
+  ansible.builtin.assert:
+    that: mode == 'upload' and release.draft
+    fail_msg: "Published release is missing {{ asset_name }}"
+  when: asset.state | default('missing') != 'uploaded'
+
+- name: Remove an incomplete draft upload
+  ansible.builtin.command:
+    argv: [gh, api, --method, DELETE, "repos/{{ repository }}/releases/assets/{{ asset.id }}"]
+  when: mode == 'upload' and release.draft and asset.id is defined and asset.state != 'uploaded'
+
+- name: Upload a missing draft asset
+  ansible.builtin.command:
+    argv: [gh, release, upload, "{{ tag }}", "{{ expected.item }}", --repo, "{{ repository }}"]
+  when: mode == 'upload' and release.draft and asset.state | default('missing') != 'uploaded'
+
+- name: Check the public download URL
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --location
+      - --head
+      - --retry
+      - '3'
+      - --output
+      - /dev/null
+      - "https://github.com/{{ repository }}/releases/download/{{ tag }}/{{ asset_name }}"
+  changed_when: false
+  when: mode == 'verify'

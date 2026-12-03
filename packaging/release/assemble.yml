@@ -1,0 +1,51 @@
+- name: Assemble verified release packages
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    work: "{{ lookup('ansible.builtin.env', 'WORK') }}"
+    release_tag: "{{ lookup('ansible.builtin.env', 'TAG') }}"
+    tap_snapshot: "{{ lookup('ansible.builtin.env', 'TAP_SNAPSHOT') }}"
+    targets: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../homebrew-targets.json') | from_json }}"
+    tdlib_bottles: "{{ lookup('ansible.builtin.file', work ~ '/tdlib-bottles') }}"
+  tasks:
+    - name: Require a tap snapshot and a TDLib build decision
+      ansible.builtin.assert:
+        that:
+          - work is match('^/')
+          - tap_snapshot is match('^[a-f0-9]{40}$')
+          - tdlib_bottles in ['true', 'false']
+
+    - name: Create the release and metadata directories
+      ansible.builtin.file:
+        path: "{{ work }}/{{ item }}"
+        state: directory
+        mode: '0755'
+      loop: [dist, metadata]
+
+    - name: Verify the Gramwave bottle for every platform
+      ansible.builtin.include_tasks: stage-bottle.yml
+      vars:
+        formula: gramwave
+      loop: "{{ targets }}"
+      loop_control:
+        loop_var: target
+        label: "{{ target.arch }}"
+
+    - name: Verify the TDLib bottles when this release builds them
+      ansible.builtin.include_tasks: stage-bottle.yml
+      vars:
+        formula: gramwave-tdlib
+      when: tdlib_bottles == 'true'
+      loop: "{{ targets | selectattr('platform', 'defined') | list }}"
+      loop_control:
+        loop_var: target
+        label: "{{ target.arch }}"
+
+    - name: Stage both Windows executables
+      ansible.builtin.file:
+        src: "{{ work }}/inputs/windows-{{ item }}/gramwave-windows-{{ item }}.exe"
+        path: "{{ work }}/dist/gramwave-windows-{{ item }}.exe"
+        state: hard
+      loop: [x64, arm64]

@@ -1,0 +1,37 @@
+- name: Install the formula in bottle build mode
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', 'install', '--build-bottle', tap + '/' + formula] }}"
+  environment:
+    MACOSX_DEPLOYMENT_TARGET: '15.0'
+
+- name: Package the installed formula and write its manifest
+  vars:
+    bottle_command:
+      - brew
+      - bottle
+      - --no-rebuild
+      - --json
+      - "--root-url=https://github.com/mag7ster/gramwave/releases/download/v{{ version }}"
+      - "{{ tap }}/{{ formula }}"
+  ansible.builtin.command:
+    argv: "{{ execution + bottle_command }}"
+    chdir: "{{ dist }}"
+
+- name: Give the bottle its published asset name
+  vars:
+    formula_manifests: "{{ query('ansible.builtin.fileglob', dist ~ '/' ~ formula ~ '--*.bottle.json') }}"
+    manifest: "{{ lookup('ansible.builtin.file', formula_manifests | first) | from_json }}"
+    payload: "{{ manifest[tap + '/' + formula].bottle.tags[arch] }}"
+    bottle_dir: "{{ brew_work }}/dist"
+  block:
+    - name: Check that Homebrew produced one manifest for the requested platform
+      ansible.builtin.assert:
+        that:
+          - formula_manifests | length == 1
+          - manifest.keys() | list == [tap + '/' + formula]
+          - payload.local_filename is match('^[a-zA-Z0-9._+-]+$')
+          - payload.filename is match('^[a-zA-Z0-9._+-]+$')
+
+    - name: Use the release filename specified by Homebrew
+      ansible.builtin.command:
+        argv: "{{ execution + ['mv', '--', bottle_dir + '/' + payload.local_filename, bottle_dir + '/' + payload.filename] }}"

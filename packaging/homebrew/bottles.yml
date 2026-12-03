@@ -1,0 +1,74 @@
+- name: Build or verify Homebrew bottles
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    work: "{{ lookup('ansible.builtin.env', 'WORK') }}"
+    dist: "{{ work }}/dist"
+    arch: "{{ lookup('ansible.builtin.env', 'BOTTLE_ARCH') }}"
+    native_arch: {x86_64_linux: x86_64, arm64_linux: aarch64, arm64_sequoia: arm64}
+    mode: "{{ lookup('ansible.builtin.env', 'BOTTLE_MODE') }}"
+    version: "{{ lookup('ansible.builtin.env', 'TAG') | regex_replace('^v', '') }}"
+    tap: mag7ster/gramwave
+    gramwave: "{{ tap }}/gramwave"
+    tdlib: "{{ tap }}/gramwave-tdlib"
+    linux: "{{ arch != 'arm64_sequoia' }}"
+    execution: "{{ ['docker', 'exec', 'gramwave-homebrew'] if linux else [] }}"
+    brew_work: "{{ '/work' if linux else work }}"
+    manifests: "{{ query('ansible.builtin.fileglob', dist ~ '/*.bottle.json') }}"
+  environment:
+    HOMEBREW_NO_AUTO_UPDATE: '1'
+    HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    HOMEBREW_MAKE_JOBS: '4'
+  tasks:
+    - name: Require a supported bottle operation
+      ansible.builtin.assert:
+        that:
+          - mode in ['build', 'verify']
+          - arch in native_arch
+
+    - name: Confirm the runner architecture
+      ansible.builtin.command:
+        argv: "{{ execution + ['uname', '-m'] }}"
+      register: machine
+      changed_when: false
+      failed_when: machine.rc != 0 or machine.stdout != native_arch[arch]
+
+    - name: Require Linux bottles compatible with glibc 2.39
+      ansible.builtin.command:
+        argv: "{{ execution + ['getconf', 'GNU_LIBC_VERSION'] }}"
+      register: glibc
+      changed_when: false
+      failed_when: glibc.rc != 0 or glibc.stdout != 'glibc 2.39'
+      when: linux
+
+    - name: Require macOS 15 for the Sequoia bottle
+      ansible.builtin.command:
+        argv: [sw_vers, -productVersion]
+      register: macos
+      changed_when: false
+      failed_when: macos.rc != 0 or macos.stdout.split('.') | first != '15'
+      when: not linux
+
+    - name: Trust the prepared repository mounted in the container
+      ansible.builtin.command:
+        argv: "{{ execution + ['git', 'config', '--global', '--add', 'safe.directory', brew_work + '/tap/.git'] }}"
+      when: linux
+
+    - name: Register the prepared tap
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'tap', tap, 'file://' + brew_work + '/tap'] }}"
+      when: linux or mode == 'build'
+
+    - name: Trust the prepared Homebrew formulae
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'trust', '--tap', tap] }}"
+
+    - name: Build selected bottles
+      ansible.builtin.import_tasks: build.yml
+      when: mode == 'build'
+
+    - name: Verify the installed bottles
+      ansible.builtin.import_tasks: verify.yml
+      when: mode == 'verify'

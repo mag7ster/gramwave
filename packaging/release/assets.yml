@@ -1,0 +1,64 @@
+- name: Reconcile GitHub Release assets
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    mode: "{{ lookup('ansible.builtin.env', 'ASSET_MODE') }}"
+    dist: "{{ lookup('ansible.builtin.env', 'RELEASE_DIRECTORY') }}"
+    repository: "{{ lookup('ansible.builtin.env', 'GITHUB_REPOSITORY') }}"
+    tag: "{{ lookup('ansible.builtin.env', 'TAG') }}"
+    release: "{{ (releases.stdout | from_json | flatten(1) | selectattr('tag_name', 'equalto', tag) | first) | default({}) }}"
+    state: "{{ 'missing' if not release else 'draft' if release.draft else 'prerelease' if release.prerelease else 'stable' }}"
+  tasks:
+    - name: Require a valid release mode
+      ansible.builtin.assert:
+        that:
+          - mode in ['state', 'upload', 'verify']
+          - tag is match('^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$')
+          - dist is match('^/')
+
+    - name: Read releases including drafts
+      ansible.builtin.command:
+        argv: [gh, api, --paginate, --slurp, "repos/{{ repository }}/releases?per_page=100"]
+      changed_when: false
+      register: releases
+
+    - name: Verify the expected files when requested
+      when: mode != 'state'
+      block:
+        - name: Require a release in the expected state
+          ansible.builtin.assert:
+            that:
+              - state != 'missing'
+              - mode != 'verify' or state != 'draft'
+            fail_msg: "Release {{ tag }} is {{ state }}"
+
+        - name: Check the local release manifest
+          ansible.builtin.command:
+            argv: [sha256sum, --check, SHA256SUMS]
+            chdir: "{{ dist }}"
+          changed_when: false
+
+        - name: Read the digest of each expected release asset
+          ansible.builtin.stat:
+            path: "{{ item }}"
+            checksum_algorithm: sha256
+          loop: "{{ query('ansible.builtin.fileglob', dist ~ '/*.bottle.tar.gz', dist ~ '/*.exe') + [dist ~ '/SHA256SUMS'] }}"
+          register: expected_assets
+
+        - name: Match each local file to its GitHub asset
+          ansible.builtin.include_tasks: reconcile-asset.yml
+          loop: "{{ expected_assets.results }}"
+          loop_control:
+            loop_var: expected
+            label: "{{ expected.item | basename }}"
+          vars:
+            asset_name: "{{ expected.item | basename }}"
+            asset: "{{ (release.assets | selectattr('name', 'equalto', asset_name) | first) | default({}) }}"
+
+    - name: Return release state to GitHub Actions
+      ansible.builtin.lineinfile:
+        path: "{{ lookup('ansible.builtin.env', 'GITHUB_OUTPUT') }}"
+        line: "state={{ state }}"
+      when: lookup('ansible.builtin.env', 'GITHUB_OUTPUT') != ''

@@ -1,0 +1,136 @@
+- name: Create a directory for local install manifests
+  ansible.builtin.file:
+    path: "{{ work }}/local-metadata"
+    state: directory
+    mode: '0755'
+
+- name: Use local bottles for the install test
+  vars:
+    original: "{{ lookup('ansible.builtin.file', item) | from_json }}"
+    formula: "{{ original.keys() | first }}"
+    local_url: "file://{{ brew_work }}/dist"
+    local_manifest: "{{ original | combine({formula: {'bottle': {'root_url': local_url}}}, recursive=true) }}"
+  ansible.builtin.copy:
+    content: "{{ local_manifest | to_nice_json }}"
+    dest: "{{ work }}/local-metadata/{{ item | basename }}"
+    mode: '0644'
+  loop: "{{ manifests }}"
+
+- name: Merge the local install manifests into the prepared formulae
+  vars:
+    names: "{{ manifests | map('basename') | list }}"
+    local_manifests: "{{ names | map('regex_replace', '^', brew_work + '/local-metadata/') | list }}"
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', 'bottle', '--merge', '--write', '--no-commit', '--no-all-checks'] + local_manifests }}"
+
+- name: Record the empty-state Linux installation baseline
+  when: linux
+  block:
+    - name: Locate the Homebrew Cellar
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', '--cellar'] }}"
+      register: cellar
+      changed_when: false
+
+    - name: Ensure the Cellar exists
+      ansible.builtin.command:
+        argv: "{{ execution + ['mkdir', '-p', cellar.stdout] }}"
+
+    - name: Measure disk usage before installation
+      ansible.builtin.command:
+        argv: "{{ execution + ['du', '-sB1', cellar.stdout] }}"
+      register: baseline
+      changed_when: false
+
+    - name: Record formulae installed before Gramwave
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'info', '--json=v2', '--installed'] }}"
+      register: installed_before
+      changed_when: false
+
+- name: Remove the build from the macOS Cellar before testing the bottle
+  ansible.builtin.command:
+    argv: [brew, uninstall, --force, "{{ gramwave }}"]
+  when: not linux
+
+- name: Install Gramwave from the staged bottle
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', 'install', gramwave] }}"
+
+- name: Verify the Linux installation used only bottles
+  when: linux
+  block:
+    - name: List every installed formula
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'info', '--json=v2', '--installed'] }}"
+      register: installed_after
+      changed_when: false
+
+    - name: Require exactly one poured bottle for each newly installed formula
+      vars:
+        existing: "{{ (installed_before.stdout | from_json).formulae | map(attribute='full_name') | list }}"
+        added: "{{ (installed_after.stdout | from_json).formulae | rejectattr('full_name', 'in', existing) | list }}"
+      ansible.builtin.assert:
+        that:
+          - item.installed | length == 1
+          - item.installed[0].poured_from_bottle
+      loop: "{{ added }}"
+      loop_control:
+        label: "{{ item.full_name }}"
+
+- name: Verify Gramwave linkage
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', 'linkage', '--test', gramwave] }}"
+  changed_when: false
+
+- name: Locate the installed Gramwave
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', '--prefix', gramwave] }}"
+  register: gramwave_prefix
+  changed_when: false
+
+- name: Read the installed formula version
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', 'info', '--json=v2', gramwave] }}"
+  register: gramwave_info
+  changed_when: false
+
+- name: Test the installed application version
+  vars:
+    package_version: "{{ (gramwave_info.stdout | from_json).formulae[0].versions.stable }}"
+  block:
+    - name: Require the release version or its temporary rehearsal version
+      ansible.builtin.assert:
+        that: package_version in [version, version + '.1']
+
+    - name: Run the Homebrew formula test
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'test', gramwave] }}"
+      changed_when: false
+      when: package_version == version
+
+    - name: Check the application version for historical rehearsals
+      ansible.builtin.command:
+        argv: "{{ execution + [gramwave_prefix.stdout + '/bin/gramwave', '--version'] }}"
+      register: app_version
+      changed_when: false
+      failed_when: app_version.rc != 0 or app_version.stdout != 'gramwave ' + version
+      when: package_version == version + '.1'
+
+- name: Check the macOS bottle receipt and executable
+  when: not linux
+  block:
+    - name: Require a poured bottle in the install receipt
+      ansible.builtin.assert:
+        that: (lookup('ansible.builtin.file', gramwave_prefix.stdout ~ '/INSTALL_RECEIPT.json') | from_json).poured_from_bottle
+
+    - name: Require an Apple Silicon executable
+      ansible.builtin.command:
+        argv: [lipo, -archs, "{{ gramwave_prefix.stdout }}/libexec/Gramwave.app/Contents/MacOS/gramwave"]
+      register: executable_arch
+      changed_when: false
+      failed_when: executable_arch.rc != 0 or executable_arch.stdout != 'arm64'
+
+- name: Check the Linux installation
+  ansible.builtin.import_tasks: verify-linux.yml
+  when: linux
