@@ -1,22 +1,10 @@
 import hashlib
-import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
-
-
-def load_script(name):
-    path = Path(__file__).resolve().parents[1] / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-github = load_script("github-release-assets")
 
 
 class ReleaseAssemblyTests(unittest.TestCase):
@@ -52,19 +40,20 @@ class ReleaseAssemblyTests(unittest.TestCase):
 
     def assemble(self, snapshot=None):
         return subprocess.run(
-            ["cue", "cmd", "-t", f"work={self.work}", "-t", "tag=v1.0.0",
-             "-t", f"snapshot={snapshot or self.snapshot}", "assemble", "./packaging/release"],
+            ["ansible-playbook", "-i", "localhost,", "packaging/release/assemble.yml"],
             cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+            env={**os.environ, "WORK": str(self.work), "TAG": "v1.0.0",
+                 "TAP_SNAPSHOT": snapshot or self.snapshot, "ANSIBLE_NOCOWS": "1"},
         )
 
     def assert_rejected(self, error, snapshot=None):
         result = self.assemble(snapshot)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn(error, result.stderr)
+        self.assertIn(error, result.stdout + result.stderr)
 
     def test_artifacts_are_collected_with_original_metadata(self):
         result = self.assemble()
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         dist = {file.name for file in (self.work / "dist").iterdir()}
         self.assertEqual(len(dist), 5)
         self.assertIn("gramwave-windows-arm64.exe", dist)
@@ -80,12 +69,12 @@ class ReleaseAssemblyTests(unittest.TestCase):
         metadata = json.loads(recipe.read_text())
         del metadata["mag7ster/gramwave/gramwave"]["bottle"]["rebuild"]
         recipe.write_text(json.dumps(metadata))
-        self.assert_rejected("storeMetadata.contents")
+        self.assert_rejected("rebuild")
 
     def test_bad_checksum_fails_assembly(self):
         bottle, = (self.work / "inputs/homebrew-arm64_linux").glob("*.tar.gz")
         bottle.write_bytes(b"corrupt")
-        self.assert_rejected("did NOT match")
+        self.assert_rejected("Checksum mismatch")
 
     def test_requested_tdlib_bottles_must_exist(self):
         (self.work / "tdlib-bottles").write_text("true\n")
@@ -96,36 +85,75 @@ class GitHubReleaseTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.dist = Path(directory.name)
+        self.work = Path(directory.name)
+        self.dist = self.work / "dist"
+        self.dist.mkdir()
         self.exe = self.dist / "gramwave-windows-x64.exe"
         self.exe.write_bytes(b"binary")
-        self.digest = hashlib.sha256(self.exe.read_bytes()).hexdigest()
         self.sums = self.dist / "SHA256SUMS"
-        self.sums.write_text(f"{self.digest}  {self.exe.name}\n")
+        self.sums.write_text(f"{hashlib.sha256(self.exe.read_bytes()).hexdigest()}  {self.exe.name}\n")
+        self.log = self.work / "requests"
+        self.output = self.work / "output"
+        self.output.touch()
+        self.commands = self.work / "bin"
+        self.commands.mkdir()
+        gh = self.commands / "gh"
+        gh.write_text("""#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+name = Path(sys.argv[0]).name
+with open(os.environ["REQUEST_LOG"], "a") as log:
+    print(json.dumps([name, *sys.argv[1:]]), file=log)
+if name == "gh" and "--paginate" in sys.argv:
+    print(os.environ["RELEASE_PAGES"])
+""")
+        gh.chmod(0o755)
+        (self.commands / "curl").symlink_to(gh)
+
+    def uploaded(self, path):
+        return {"name": path.name, "state": "uploaded",
+                "digest": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()}
+
+    def reconcile(self, mode, assets, draft):
+        pages = [[], [{"tag_name": "v1.0.0", "draft": draft, "prerelease": True, "assets": assets}]]
+        result = subprocess.run(
+            ["ansible-playbook", "-i", "localhost,", "packaging/release/assets.yml"],
+            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+            env={**os.environ, "PATH": f"{self.commands}:{os.environ['PATH']}",
+                 "ASSET_MODE": mode, "RELEASE_DIRECTORY": str(self.dist), "TAG": "v1.0.0",
+                 "GITHUB_REPOSITORY": "owner/repo", "GITHUB_OUTPUT": str(self.output),
+                 "REQUEST_LOG": str(self.log), "RELEASE_PAGES": json.dumps(pages),
+                 "ANSIBLE_NOCOWS": "1"},
+        )
+        return result, [json.loads(line) for line in self.log.read_text().splitlines()][1:]
 
     def test_retry_uploads_only_missing_draft_assets(self):
-        asset = {"name": self.exe.name, "state": "uploaded", "digest": f"sha256:{self.digest}"}
-        release = {"draft": True, "assets": [asset]}
-        with patch.object(github, "gh") as gh:
-            github.check_assets("owner/repo", "v1.0.0", self.dist, release, upload=True)
-        gh.assert_called_once_with("release", "upload", "v1.0.0", str(self.sums),
-                                   "--repo", "owner/repo")
+        result, calls = self.reconcile("upload", [self.uploaded(self.exe)], draft=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, [["gh", "release", "upload", "v1.0.0", str(self.sums), "--repo", "owner/repo"]])
+        self.assertEqual(self.output.read_text(), "state=draft\n")
 
     def test_draft_retry_rejects_different_bytes(self):
-        asset = {"name": self.exe.name, "state": "uploaded", "digest": "sha256:incorrect"}
-        release = {"draft": True, "assets": [asset]}
-        with patch.object(github, "gh") as gh:
-            with self.assertRaisesRegex(SystemExit, "checksum mismatch"):
-                github.check_assets("owner/repo", "v1.0.0", self.dist, release, upload=True)
-        gh.assert_not_called()
+        uploaded = {**self.uploaded(self.exe), "digest": "sha256:incorrect"}
+        result, calls = self.reconcile("upload", [uploaded], draft=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum mismatch", result.stdout + result.stderr)
+        self.assertEqual(calls, [])
+
+    def test_incomplete_upload_is_deleted_before_retry(self):
+        starter = {"name": self.sums.name, "id": 123, "state": "starter"}
+        result, calls = self.reconcile("upload", [self.uploaded(self.exe), starter], draft=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(calls, [
+            ["gh", "api", "--method", "DELETE", "repos/owner/repo/releases/assets/123"],
+            ["gh", "release", "upload", "v1.0.0", str(self.sums), "--repo", "owner/repo"],
+        ])
 
     def test_promotion_verifies_public_assets_without_uploading(self):
-        release = {"draft": False, "assets": [
-            {"name": path.name, "state": "uploaded",
-             "digest": f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"}
-            for path in (self.exe, self.sums)
-        ]}
-        with patch.object(github, "gh") as gh, patch.object(github.subprocess, "run") as run:
-            github.check_assets("owner/repo", "v1.0.0", self.dist, release, upload=False)
-        self.assertEqual(run.call_count, 3)
-        gh.assert_not_called()
+        result, calls = self.reconcile("verify", [self.uploaded(self.exe), self.uploaded(self.sums)], draft=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([call[0] for call in calls], ["curl", "curl"])
+        self.assertEqual(self.output.read_text(), "state=prerelease\n")

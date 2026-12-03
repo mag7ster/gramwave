@@ -187,7 +187,7 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Update the Gramwave formula
         env:
-          SOURCE_URL: ${{ inputs.commit != '' && format('https://github.com/mag7ster/gramwave/archive/{0}.tar.gz', needs.source.outputs.commit) || format('https://github.com/mag7ster/gramwave/archive/refs/tags/{0}.tar.gz', needs.source.outputs.tag) }}
+          SOURCE_URL: ${{ github.event_name == 'workflow_dispatch' && format('https://github.com/mag7ster/gramwave/archive/{0}.tar.gz', needs.source.outputs.commit) || format('https://github.com/mag7ster/gramwave/archive/refs/tags/{0}.tar.gz', needs.source.outputs.tag) }}
           PACKAGE_VERSION: ${{ steps.version.outputs.version }}
         run: brew bump-formula-pr --write-only --no-audit --url="$SOURCE_URL" --version="$PACKAGE_VERSION" "$TAP_NAME/gramwave"
       - name: Check for existing Linux TDLib bottles
@@ -413,16 +413,15 @@ jobs:
         with:
           name: prepared-tap
           path: ${{ env.WORK }}
-      - uses: cue-labs/setup-cue@d4f3b5b58e59f339fa908a9b9b749c256acd6a14 # v2.0.0
-        with:
-          version: v0.18.0
       - name: Check and collect packages
         shell: bash
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           snapshot=$(git -C "$WORK/tap" rev-parse HEAD)
           test "$(git -C "$WORK/tap" rev-parse HEAD^)" = "$TAP_BASE"
-          cue cmd -t "work=$WORK" -t "tag=$TAG" -t "snapshot=$snapshot" assemble ./packaging/release
+          echo "TAP_SNAPSHOT=$snapshot" >> "$GITHUB_ENV"
+      - name: Validate and stage release packages
+        run: ansible-playbook -i localhost, packaging/release/assemble.yml
       - name: Write release checksums
         shell: bash
         working-directory: ${{ env.WORK }}/dist
@@ -462,29 +461,36 @@ jobs:
           path: ${{ env.WORK }}/dist
       - name: Find the release
         id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          state=$(python3 scripts/github-release-assets.py state "$TAG")
-          echo "state=$state" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: state
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
       - name: Create the pre-release draft
         if: steps.release.outputs.state == 'missing'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$TAG" --verify-tag --draft --prerelease --generate-notes --title "Gramwave ${TAG#v}"
       - name: Check and upload draft assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/github-release-assets.py upload "$TAG"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: upload
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
       - name: Publish the pre-release
         if: steps.release.outputs.state == 'missing' || steps.release.outputs.state == 'draft'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false --prerelease --latest=false
       - name: Verify public downloads
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/github-release-assets.py verify "$TAG"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: verify
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
 
   promote:
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && inputs.promote_run != ''
@@ -542,12 +548,12 @@ jobs:
             -c 'credential.helper=!gh auth git-credential' push --dry-run origin HEAD:refs/heads/main
       - name: Verify the published packages
         id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 scripts/github-release-assets.py verify "$TAG"
-          state=$(python3 scripts/github-release-assets.py state "$TAG")
-          echo "state=$state" >> "$GITHUB_OUTPUT"
+        uses: ./.github/actions/release-assets
+        with:
+          mode: verify
+          directory: ${{ env.WORK }}/dist
+          tag: ${{ env.TAG }}
+          token: ${{ github.token }}
       - name: Promote GitHub Release
         if: steps.release.outputs.state == 'prerelease'
         env:

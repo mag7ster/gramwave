@@ -1,0 +1,31 @@
+name: Reconcile release assets
+description: Read the release state, upload missing draft assets or check public downloads.
+inputs:
+  mode:
+    description: One of state, upload or verify.
+    required: true
+  directory:
+    description: Directory containing the verified release files.
+    required: true
+  tag:
+    description: Release tag to inspect.
+    required: true
+  token:
+    description: GitHub token with access to the release.
+    required: true
+outputs:
+  state:
+    description: One of missing, draft, prerelease or stable.
+    value: ${{ steps.release.outputs.state }}
+runs:
+  using: composite
+  steps:
+    - name: Apply the release asset rules
+      id: release
+      shell: bash
+      env:
+        ASSET_MODE: ${{ inputs.mode }}
+        RELEASE_DIRECTORY: ${{ inputs.directory }}
+        TAG: ${{ inputs.tag }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: ansible-playbook -i localhost, packaging/release/assets.yml
