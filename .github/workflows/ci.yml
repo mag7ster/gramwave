@@ -30,8 +30,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: cargo +stable fmt --all --check
 
-  release-scripts:
-    name: Release scripts
+  release-packaging:
+    name: Release packaging
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
