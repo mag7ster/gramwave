@@ -29,6 +29,10 @@ the full feature matrix on the PR. Build Gramwave through
 Homebrew or run `~/homebrew-gramwave/release.sh` only when the user explicitly
 requests a release.
 
+Reuse prebuilt TDLib across CI and releases. Keep its artifacts or cache keys
+specific to the platform, architecture, and TDLib build inputs so Gramwave
+source changes do not trigger a TDLib rebuild.
+
 ## Documentation
 
 Keep `README.md` focused on what Gramwave does, how to install it and sign in,
