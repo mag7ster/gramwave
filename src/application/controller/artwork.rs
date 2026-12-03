@@ -81,10 +81,10 @@ pub(super) struct Prefetch {
 }
 
 impl DesktopApp {
-    pub(crate) fn clear_hover_observation(&mut self) {
+    pub(crate) fn clear_hover_observation(&mut self, pixels_per_point: f32) {
         self.artwork_prefetch.hover.observation = None;
         self.artwork_prefetch.search.visible = None;
-        self.covers.get_mut().begin_frame();
+        self.covers.get_mut().begin_frame(pixels_per_point);
     }
 
     pub(crate) fn note_chat_hover(&mut self, chat: i64, fast: bool, scrolling: bool) {
@@ -295,8 +295,8 @@ impl DesktopApp {
         tracks
     }
 
-    pub(crate) fn warm_initial_covers(&mut self) {
-        self.covers.get_mut().begin_frame();
+    pub(crate) fn warm_initial_covers(&mut self, pixels_per_point: f32) {
+        self.covers.get_mut().begin_frame(pixels_per_point);
         if let Some(track) = self.state.view().session.current() {
             self.warm_track_image(&track.into());
         }

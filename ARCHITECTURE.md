@@ -89,8 +89,9 @@ covers, the current and upcoming tracks, and the chat under the pointer.
 Chat search warms avatars near the viewport. A cold chat can share the first
 page of its track list between hover and open. The desktop decodes nearby
 thumbnails on background workers and creates textures when they are drawn.
-Decoded covers and their textures share a 16 MiB budget. A verified index of
-local TDLib thumbnail paths supports repeat launches.
+Track covers are resized for the display scale. Decoded covers and their
+textures share an 8 MiB budget. A verified index of local TDLib thumbnail paths
+supports repeat launches.
 Producers publish before waking the desktop shell. The main loop waits for
 events or the next deadline for playback position, search, retries or visible
 timed UI. On Linux the same waker interrupts the shell's wait in the tray.

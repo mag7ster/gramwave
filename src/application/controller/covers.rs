@@ -11,7 +11,7 @@ use std::{
 };
 
 const TEXTURES: usize = 512;
-const COVER_BYTES: usize = 16 * 1024 * 1024;
+const COVER_BYTES: usize = 8 * 1024 * 1024;
 const COVER_EDGE: u32 = 160;
 const HINTS: usize = 4096;
 const DECODES: usize = 2;
@@ -53,6 +53,7 @@ struct Hint {
 }
 
 pub(crate) struct DecodedCover {
+    detail: u32,
     pixels: egui::ColorImage,
     hint: Option<Hint>,
 }
@@ -83,6 +84,7 @@ pub(crate) struct Covers {
     root: Option<PathBuf>,
     connection: Option<u64>,
     generation: u64,
+    track_edge: u32,
     ready: HashMap<String, Cover>,
     pending: HashSet<String>,
     painted: HashSet<String>,
@@ -97,7 +99,11 @@ pub(crate) struct Covers {
 }
 
 impl Covers {
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn begin_frame(&mut self, pixels_per_point: f32) {
+        self.track_edge = ((crate::screens::NOW_PLAYING_ARTWORK_SIZE * pixels_per_point).ceil()
+            as u32)
+            .clamp(1, COVER_EDGE)
+            .next_multiple_of(16);
         self.wanted.clear();
         self.painted.clear();
     }
@@ -106,7 +112,7 @@ impl Covers {
         self.wanted.len()
     }
 
-    fn trim(&mut self) -> usize {
+    fn trim(&mut self) {
         let mut bytes: usize = self.ready.values().map(Cover::bytes).sum();
         while bytes > COVER_BYTES || self.ready.len() > TEXTURES {
             let victim = self
@@ -119,7 +125,6 @@ impl Covers {
             self.stale.remove(&victim);
             self.shown.retain(|_, path| *path != victim);
         }
-        bytes
     }
 
     pub(super) fn open(root: &Path, demo: bool) -> Self {
@@ -400,7 +405,16 @@ impl DesktopApp {
             covers.shown.retain(|key, _| wanted_keys.contains(key));
         }
         for (index, (key, path, hint)) in wanted.into_iter().enumerate() {
-            if covers.ready.contains_key(&path) && !covers.stale.contains(&path) {
+            let edge = match key {
+                CoverKey::Chat(_) => COVER_EDGE,
+                CoverKey::Track(_) => covers.track_edge.max(16),
+            };
+            if covers
+                .ready
+                .get(&path)
+                .is_some_and(|cover| cover.decoded.detail >= edge)
+                && !covers.stale.contains(&path)
+            {
                 if hint.is_none() || !covers.shown.contains_key(&key) {
                     covers.bind(key, &path);
                 }
@@ -425,7 +439,7 @@ impl DesktopApp {
                 async move {
                     let work_path = path.clone();
                     let result = tokio::task::spawn_blocking(move || {
-                        decode(&work_path, root.as_deref(), hint.as_ref()).ok_or_else(|| {
+                        decode(&work_path, root.as_deref(), hint.as_ref(), edge).ok_or_else(|| {
                             if Path::new(&work_path).is_file() {
                                 CoverMiss::Invalid
                             } else {
@@ -449,7 +463,7 @@ impl DesktopApp {
     }
 }
 
-fn decode(path: &str, root: Option<&Path>, hint: Option<&Hint>) -> Option<DecodedCover> {
+fn decode(path: &str, root: Option<&Path>, hint: Option<&Hint>, edge: u32) -> Option<DecodedCover> {
     let local = |root: &Path| {
         let cache = root.join("cache").canonicalize().ok()?;
         let path = Path::new(path).canonicalize().ok()?;
@@ -475,13 +489,15 @@ fn decode(path: &str, root: Option<&Path>, hint: Option<&Hint>) -> Option<Decode
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    let image = if image.width().max(image.height()) > COVER_EDGE {
-        image.thumbnail(COVER_EDGE, COVER_EDGE)
+    let (image, detail) = if image.width().max(image.height()) > edge {
+        (image.thumbnail(edge, edge), edge)
     } else {
-        image
+        // The entire source is already available at its native resolution.
+        (image, COVER_EDGE)
     };
     let pixels = image.into_rgba8();
     Some(DecodedCover {
+        detail,
         pixels: egui::ColorImage::from_rgba_unmultiplied(
             [pixels.width() as usize, pixels.height() as usize],
             pixels.as_raw(),
@@ -510,7 +526,7 @@ mod tests {
         let path = path.to_str().unwrap();
         let key = CoverKey::Chat(42);
         let mut covers = Covers::open(profile.path(), false);
-        let decoded = decode(path, Some(profile.path()), None).unwrap();
+        let decoded = decode(path, Some(profile.path()), None, COVER_EDGE).unwrap();
         covers.complete(0, path.to_owned(), Ok(decoded));
         assert_eq!(covers.request(key, Some(path), false), Some(path));
         covers.save();
@@ -519,18 +535,41 @@ mod tests {
         assert!(reopened.request(key, None, false).is_none());
         let (_, path, hint) = reopened.wanted.pop().unwrap();
         let hint = hint.unwrap();
-        let decoded = decode(&path, Some(profile.path()), Some(&hint)).unwrap();
+        let decoded = decode(&path, Some(profile.path()), Some(&hint), COVER_EDGE).unwrap();
         assert_eq!(decoded.pixels.size, [4, 4]);
         std::fs::write(&path, b"changed").unwrap();
-        assert!(decode(&path, Some(profile.path()), Some(&hint)).is_none());
+        assert!(decode(&path, Some(profile.path()), Some(&hint), COVER_EDGE).is_none());
         reopened.clear(Some(42));
         assert!(Covers::open(profile.path(), false).hints.is_empty());
+    }
+
+    #[test]
+    fn track_covers_match_display_scale_and_reuse_small_sources() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let image = image::RgbImage::from_pixel(120, 60, image::Rgb([12, 34, 56]));
+        image
+            .save_with_format(path, image::ImageFormat::Png)
+            .unwrap();
+        let mut covers = Covers::default();
+        covers.begin_frame(1.);
+        let small = decode(path, None, None, covers.track_edge).unwrap();
+        assert_eq!(small.pixels.size, [48, 24]);
+        covers.begin_frame(2.);
+        assert!(small.detail < covers.track_edge);
+        let large = decode(path, None, None, covers.track_edge).unwrap();
+        assert_eq!(large.pixels.size, [96, 48]);
+        covers.begin_frame(3.);
+        let native = decode(path, None, None, covers.track_edge).unwrap();
+        assert_eq!(native.pixels.size, [120, 60]);
+        assert_eq!(native.detail, COVER_EDGE);
     }
 
     #[test]
     fn cover_budget_evicts_older_images_before_painted_ones() {
         let mut covers = Covers::default();
         let image = || DecodedCover {
+            detail: COVER_EDGE,
             pixels: egui::ColorImage::filled([160, 160], egui::Color32::WHITE),
             hint: None,
         };
@@ -558,6 +597,7 @@ mod tests {
         let key = CoverKey::Chat(42);
         let mut covers = Covers::default();
         let decoded = || DecodedCover {
+            detail: COVER_EDGE,
             pixels: egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
             hint: None,
         };

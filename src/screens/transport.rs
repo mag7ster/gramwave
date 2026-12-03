@@ -308,7 +308,7 @@ impl App {
                     ui,
                     track.map(|t| t.title.as_str()).unwrap_or("TG"),
                     track.and_then(|t| self.track_cover(ui.ctx(), t)),
-                    48.,
+                    super::NOW_PLAYING_ARTWORK_SIZE,
                 );
                 ui.vertical(|ui| {
                     ui.set_width((metadata_width - 48. - gap).max(0.));

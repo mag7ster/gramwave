@@ -268,7 +268,7 @@ impl App {
         let ctx = root.ctx().clone();
         self.image_wanted.clear();
         self.track_wanted.clear();
-        self.clear_hover_observation();
+        self.clear_hover_observation(ctx.pixels_per_point());
         let track_menu_open = keyboard::prepare_track_menu(&ctx);
         design::style(&ctx, self.state.view().light);
         root.set_style(ctx.global_style());
@@ -975,6 +975,7 @@ fn cover(ui: &mut egui::Ui, title: &str, size: f32) {
 }
 
 pub(crate) const TRACK_ARTWORK_SIZE: f32 = 44.;
+pub(crate) const NOW_PLAYING_ARTWORK_SIZE: f32 = 48.;
 
 fn art(ui: &mut egui::Ui, title: &str, texture: Option<egui::load::SizedTexture>, size: f32) {
     if let Some(texture) = texture {
