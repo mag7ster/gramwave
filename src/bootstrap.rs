@@ -166,6 +166,11 @@ pub fn run() -> eframe::Result {
             {
                 setup.instance_descriptor.backends = wgpu::Backends::DX12;
             }
+            let default_descriptor = setup.device_descriptor;
+            setup.device_descriptor = std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor {
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..default_descriptor(adapter)
+            });
             egui_wgpu::WgpuConfiguration {
                 wgpu_setup: egui_wgpu::WgpuSetup::CreateNew(setup),
                 ..Default::default()
