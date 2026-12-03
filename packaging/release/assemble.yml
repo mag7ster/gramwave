@@ -38,7 +38,7 @@
       vars:
         formula: gramwave-tdlib
       when: tdlib_bottles == 'true'
-      loop: "{{ targets | selectattr('platform', 'defined') | list }}"
+      loop: "{{ targets | selectattr('os', 'equalto', 'linux') | list }}"
       loop_control:
         loop_var: target
         label: "{{ target.arch }}"
