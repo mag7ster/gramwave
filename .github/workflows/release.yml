@@ -36,7 +36,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.promote_run == '' }}
 
 env:
-  BREW_IMAGE: &brew-image ghcr.io/homebrew/brew:7.0.16@sha256:af4248b6688e954119fc2f61fbd8a26ea85d309df91ac065913d423c57a04549
+  BREW_IMAGE: ghcr.io/homebrew/brew:7.0.16@sha256:af4248b6688e954119fc2f61fbd8a26ea85d309df91ac065913d423c57a04549
 
 jobs:
   source:
@@ -137,8 +137,6 @@ jobs:
     name: Prepare Homebrew formulae
     needs: source
     runs-on: ubuntu-24.04
-    container:
-      image: *brew-image
     defaults:
       run:
         shell: bash
@@ -164,6 +162,8 @@ jobs:
             map(select($target != "macos" or (has("platform") | not))) | { include: . }
           ' packaging/homebrew-targets.json)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - name: Use Homebrew from the Ubuntu runner
+        run: echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
       - name: Check out the pinned tap revision
         run: |
           brew tap "$TAP_NAME"
