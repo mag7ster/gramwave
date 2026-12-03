@@ -3,7 +3,29 @@ set -euo pipefail
 
 mode=$1
 tag=$2
-arch=$3
+arch=${3:-}
+tap_name=mag7ster/gramwave
+export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_MAKE_JOBS=4
+work=${WORK:-/work}
+dist=${DIST:-/dist}
+
+git config --global --add safe.directory "$work/tap/.git"
+if ! brew tap | grep -Fx "$tap_name" > /dev/null; then
+  brew tap "$tap_name" "file://$work/tap"
+fi
+brew trust --tap "$tap_name"
+tap=$(brew --repository "$tap_name")
+
+if [[ "$mode" == merge ]]; then
+  brew bottle --merge --write --no-commit --no-all-checks "$work"/metadata/*.json
+  mkdir "$dist/Formula"
+  cp "$tap/Formula/gramwave.rb" "$dist/Formula/"
+  if compgen -G "$work/metadata/gramwave-tdlib-*.json" >/dev/null; then
+    cp "$tap/Formula/gramwave-tdlib.rb" "$dist/Formula/"
+  fi
+  exit
+fi
+
 case "$arch" in
   x86_64_linux) test "$(uname -m)" = x86_64 ;;
   arm64_linux) test "$(uname -m)" = aarch64 ;;
@@ -13,10 +35,6 @@ case "$arch" in
     ;;
   *) exit 2 ;;
 esac
-tap_name=mag7ster/gramwave
-export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_MAKE_JOBS=4
-work=${WORK:-/work}
-dist=${DIST:-/dist}
 formulae=(gramwave-tdlib gramwave)
 if [[ "$arch" == arm64_sequoia ]]; then
   formulae=(gramwave)
@@ -24,12 +42,6 @@ if [[ "$arch" == arm64_sequoia ]]; then
 else
   test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.39"
 fi
-git config --global --add safe.directory "$work/tap/.git"
-if ! brew tap | grep -Fx "$tap_name" > /dev/null; then
-  brew tap "$tap_name" "file://$work/tap"
-fi
-brew trust --tap "$tap_name"
-tap=$(brew --repository "$tap_name")
 
 if [[ "$mode" == build ]]; then
   umask 077
@@ -38,11 +50,10 @@ if [[ "$mode" == build ]]; then
   cat > "$config"
   umask 022
 
-  mkdir "$dist/Formula"
   cd "$dist"
   for name in "${formulae[@]}"; do
     formula="$tap_name/$name"
-    if grep -q '^  bottle do$' "$tap/Formula/$name.rb"; then
+    if [[ "$name" == gramwave-tdlib && $(cat "$work/tdlib-bottles") == false ]]; then
       brew install "$formula"
     else
       HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG="$config" brew install --build-bottle "$formula"
@@ -50,7 +61,6 @@ if [[ "$mode" == build ]]; then
         --root-url="https://github.com/mag7ster/gramwave/releases/download/$tag" "$formula"
       metadata=("$name"--*.bottle.json)
       test "${#metadata[@]}" -eq 1
-      brew bottle --merge --write --no-commit "${metadata[0]}"
       bottle=$(jq -e --arg arch "$arch" 'to_entries | if length == 1 then .[0].value.bottle.tags[$arch] else error("expected one bottle") end' "${metadata[0]}")
       local_name=$(jq -er '.local_filename' <<< "$bottle")
       asset_name=$(jq -er '.filename' <<< "$bottle")
@@ -61,8 +71,6 @@ if [[ "$mode" == build ]]; then
         printf '%s  %s\n' "$hash" "$local_name" | sha256sum --check
       fi
       mv -- "$local_name" "$asset_name"
-      cp "$tap/Formula/$name.rb" "$dist/Formula/"
-      rm -- "${metadata[0]}"
     fi
     brew test "$formula"
     brew linkage --test "$formula"
@@ -71,9 +79,13 @@ if [[ "$mode" == build ]]; then
 fi
 
 test "$mode" = verify
-for formula in "$dist"/Formula/*.rb; do
-  sed "s|^    root_url .*|    root_url \"file://$dist\"|" "$formula" > "$tap/Formula/${formula##*/}"
+metadata=$(mktemp -d)
+trap 'rm -rf "$metadata"' EXIT
+for bottle in "$dist"/*.bottle.json; do
+  jq --arg url "file://$dist" 'map_values(.bottle.root_url = $url)' \
+    "$bottle" > "$metadata/${bottle##*/}"
 done
+brew bottle --merge --write --no-commit --no-all-checks "$metadata"/*.json
 
 if [[ "$arch" == arm64_sequoia ]]; then
   formula="$tap_name/gramwave"

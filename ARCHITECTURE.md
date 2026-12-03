@@ -306,9 +306,11 @@ GitHub Actions runs formatting, Clippy, and workspace tests on branch pushes and
 pull requests. The default-feature job also runs the serial native test suite.
 The native workflow checks Linux ARM64, macOS Apple Silicon, and Windows
 x64 and ARM64, including a real call to the linked TDLib. Release rehearsals
-and tags reuse those checks before packaging. The Linux Homebrew jobs
-build and pour bottles in clean containers. The macOS 15 job builds a
-formula bottle and reinstalls it to check linkage and the bundled app.
+and tags reuse those checks before packaging. Homebrew jobs share one prepared
+tap snapshot. The Linux jobs build and pour bottles in clean containers. The
+macOS 15 job reinstalls its bottle to check linkage and the bundled app.
+Homebrew merges the verified bottle metadata before GitHub publishes the
+pre-release. Promotion reuses the saved packages and updates the tap.
 Windows jobs verify each standalone GUI executable's CPU type and DLL
 imports and run it without the build toolchain on PATH. The manual release
 workflow can rehearse a tag or a full commit SHA before publication. See the [tap's release instructions](https://github.com/mag7ster/homebrew-gramwave#publish-a-release)

@@ -30,6 +30,21 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt
       - run: cargo +stable fmt --all --check
 
+  release-scripts:
+    name: Release scripts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Check release shell scripts
+        run: |
+          bash -n scripts/prepare-homebrew.sh
+          bash -n scripts/homebrew-bottle.sh
+      - name: Test release assembly and publication
+        run: python3 -B -m unittest discover -s scripts/tests
+
   test:
     name: Rust (${{ matrix.profile }})
     runs-on: ubuntu-24.04
