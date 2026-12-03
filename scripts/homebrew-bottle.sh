@@ -64,16 +64,8 @@ if [[ "$mode" == build ]]; then
       bottle=$(jq -e --arg arch "$arch" 'to_entries | if length == 1 then .[0].value.bottle.tags[$arch] else error("expected one bottle") end' "${metadata[0]}")
       local_name=$(jq -er '.local_filename' <<< "$bottle")
       asset_name=$(jq -er '.filename' <<< "$bottle")
-      hash=$(jq -er '.sha256' <<< "$bottle")
-      if [[ "$arch" == arm64_sequoia ]]; then
-        printf '%s  %s\n' "$hash" "$local_name" | shasum -a 256 --check
-      else
-        printf '%s  %s\n' "$hash" "$local_name" | sha256sum --check
-      fi
       mv -- "$local_name" "$asset_name"
     fi
-    brew test "$formula"
-    brew linkage --test "$formula"
   done
   exit
 fi

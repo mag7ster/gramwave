@@ -88,10 +88,21 @@ jobs:
     needs: source
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.targets.outputs.matrix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Select Homebrew platforms
+        id: targets
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          matrix=$(jq -ce --arg target "$TARGET" '
+            map(select($target != "macos" or (has("platform") | not))) | { include: . }
+          ' packaging/homebrew-targets.json)
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - name: Prepare the tap snapshot
         env:
           TAG: ${{ needs.source.outputs.tag }}
@@ -117,20 +128,13 @@ jobs:
           if-no-files-found: error
 
   homebrew:
-    if: github.event_name == 'push' || inputs.target == 'all'
+    if: github.event_name == 'push' || inputs.target != 'windows'
     name: Homebrew (${{ matrix.arch }})
     needs: [source, prepare-homebrew]
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64_linux
-            runner: ubuntu-24.04
-            platform: linux/amd64
-          - arch: arm64_linux
-            runner: ubuntu-24.04-arm
-            platform: linux/arm64
+      matrix: ${{ fromJSON(needs.prepare-homebrew.outputs.targets) }}
     timeout-minutes: 90
     environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
     env:
@@ -139,7 +143,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - run: echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
+      - name: Set the Homebrew workspace
+        run: |
+          echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
+          echo "DIST=$RUNNER_TEMP/homebrew-release/dist" >> "$GITHUB_ENV"
       - name: Fetch the prepared tap
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -149,8 +156,9 @@ jobs:
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           mkdir "$WORK/dist"
-          sudo chown 1000:1000 "$WORK/dist"
-      - name: Build bottles
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
+      - name: Build bottles in the pinned Homebrew container
+        if: runner.os == 'Linux'
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
           TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
@@ -165,47 +173,14 @@ jobs:
             docker run --rm -i --platform ${{ matrix.platform }} \
               -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
               "$BREW_IMAGE" /bin/bash /repo/scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }}
-      - name: Verify fresh installation
+      - name: Verify installation in a fresh container
+        if: runner.os == 'Linux'
         run: |
           docker run --rm --platform ${{ matrix.platform }} \
             -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$WORK/dist:/dist:ro" \
             "$BREW_IMAGE" /bin/bash /repo/scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
-      - name: Store verified bottles and metadata
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: homebrew-${{ matrix.arch }}
-          overwrite: true
-          path: ${{ env.WORK }}/dist/
-          if-no-files-found: error
-          compression-level: 0
-
-  homebrew-macos:
-    if: github.event_name == 'push' || inputs.target != 'windows'
-    name: Homebrew (arm64_sequoia)
-    needs: [source, prepare-homebrew]
-    runs-on: macos-15
-    timeout-minutes: 90
-    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
-    env:
-      TAG: ${{ needs.source.outputs.tag }}
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - run: |
-          echo "WORK=$RUNNER_TEMP/homebrew-release" >> "$GITHUB_ENV"
-          echo "DIST=$RUNNER_TEMP/homebrew-release/dist" >> "$GITHUB_ENV"
-      - name: Fetch the prepared tap
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: prepared-tap
-          path: ${{ env.WORK }}
-      - name: Restore the prepared formulae
-        run: |
-          git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
-          mkdir "$WORK/dist"
-      - name: Build bottle
+      - name: Build the macOS bottle
+        if: runner.os == 'macOS'
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
           TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
@@ -216,13 +191,15 @@ jobs:
           : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
           printf '%s\n' "$TELEGRAM_CONFIG" |
             bash scripts/homebrew-bottle.sh build "$TAG" arm64_sequoia
-      - name: Verify the poured bottle
+      - name: Verify the installed macOS bottle
+        if: runner.os == 'macOS'
         run: bash scripts/homebrew-bottle.sh verify "$TAG" arm64_sequoia
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - name: Store verified bottles and metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: homebrew-arm64_sequoia
-          path: ${{ env.DIST }}/
+          name: homebrew-${{ matrix.arch }}
           overwrite: true
+          path: ${{ env.DIST }}/
           if-no-files-found: error
           compression-level: 0
 
@@ -259,6 +236,7 @@ jobs:
           path: .release-tools
           sparse-checkout: |
             .github/actions/setup-windows-tdlib
+            packaging/windows-tdlib
             scripts
           persist-credentials: false
       - uses: ./.release-tools/.github/actions/setup-windows-tdlib
@@ -296,7 +274,7 @@ jobs:
 
   assemble:
     name: Assemble verified release
-    needs: [source, ci, prepare-homebrew, homebrew, homebrew-macos, windows]
+    needs: [source, ci, prepare-homebrew, homebrew, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:

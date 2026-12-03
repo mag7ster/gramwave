@@ -76,6 +76,7 @@ jobs:
           path: .release-tools
           sparse-checkout: |
             .github/actions/setup-windows-tdlib
+            packaging/windows-tdlib
             scripts
           persist-credentials: false
       - if: runner.os == 'Windows'

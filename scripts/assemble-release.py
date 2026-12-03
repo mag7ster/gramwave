@@ -47,10 +47,12 @@ def assemble(work, tag, base, snapshot):
     url = f"https://github.com/mag7ster/gramwave/releases/download/{tag}"
     dist.mkdir()
     metadata.mkdir()
-    for arch in ("x86_64_linux", "arm64_linux", "arm64_sequoia"):
+    targets = Path(__file__).resolve().parents[1] / "packaging/homebrew-targets.json"
+    for target in json.loads(targets.read_text()):
+        arch = target["arch"]
         source = inputs / f"homebrew-{arch}"
         collect_bottle(source, "gramwave", arch, url, snapshot, dist, metadata)
-        if build_tdlib == "true" and arch.endswith("_linux"):
+        if build_tdlib == "true" and "platform" in target:
             collect_bottle(source, "gramwave-tdlib", arch, url, snapshot, dist, metadata)
 
     for arch in ("x64", "arm64"):
