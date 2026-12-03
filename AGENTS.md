@@ -61,6 +61,10 @@ Run native checks with `cargo test --workspace --locked --features native-tests 
 
 History uses imperative, capitalized subjects such as “Fix…” or “Add…”, without mandatory prefixes. Keep commits focused. PRs should explain behavior, link relevant issues, report validation and manual-test gaps, and include screenshots for visual changes. Push changes to a topic branch and open a PR. Merge after Format, Rust (default), and Rust (minimal) pass.
 
+Before handing the task back to the user, release the topic branch from any
+temporary worktree you created so the user can switch to it in the main
+checkout. Detach the worktree to preserve its files, or remove it if clean.
+
 ## Security & Configuration
 
 Never commit credentials, sessions, SQLite databases, or cached media. Account data lives under `$XDG_DATA_HOME/gramwave`. Preserve read-only Telegram behavior and loopback-only streaming.
