@@ -545,7 +545,7 @@ impl App {
                     | gramwave_application::telegram::AuthorizationState::Parameters
             )
         {
-            self.warm_initial_covers(ctx);
+            self.warm_initial_covers(ctx.pixels_per_point());
         }
         let cache = self.maintain_cache(now);
         if !window_present || self.hidden {

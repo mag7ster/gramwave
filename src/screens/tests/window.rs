@@ -601,20 +601,18 @@ fn search_warms_chat_avatars_before_scrolling_to_them() {
     }
     h.app.tg = Some(tg);
     h.frame(vec![]);
-    assert_eq!(h.app.state.library().media_requests_in_flight(), 4);
+    assert!(h.app.state.library().media_requests_in_flight() > 0);
     let deadline = Instant::now() + Duration::from_secs(5);
-    let texture = loop {
+    while h.app.artwork_path(112).is_none() {
         h.app.process(&h.ctx);
         h.frame(vec![]);
-        if let Some(texture) = h.app.chat_cover(&h.ctx, 179) {
-            break texture.id;
-        }
         assert!(
             Instant::now() < deadline,
-            "distant search avatar did not warm"
+            "nearby search avatar did not warm"
         );
         std::thread::sleep(Duration::from_millis(2));
-    };
+    }
+    assert!(h.app.artwork_path(179).is_none());
     let (scroll, viewport): (egui::Id, egui::Rect) = h
         .ctx
         .data(|data| data.get_temp(egui::Id::new("test-chat-scroll")).unwrap());
@@ -626,12 +624,21 @@ fn search_warms_chat_avatars_before_scrolling_to_them() {
     });
     state.offset.y = last.bottom() - viewport.bottom();
     state.store(&h.ctx, scroll);
-    let frame = h.frame(vec![]);
-    assert!(frame.shapes.iter().any(|painted| {
-        matches!(&painted.shape, egui::Shape::Rect(rect)
-            if viewport.contains(rect.rect.center())
-                && rect.brush.as_ref().is_some_and(|brush| brush.fill_texture_id == texture))
-    }));
+    loop {
+        h.app.process(&h.ctx);
+        let frame = h.frame(vec![]);
+        if let Some(texture) = h.app.chat_cover(&h.ctx, 179)
+            && frame.shapes.iter().any(|painted| {
+                matches!(&painted.shape, egui::Shape::Rect(rect)
+                    if viewport.contains(rect.rect.center())
+                        && rect.brush.as_ref().is_some_and(|brush| brush.fill_texture_id == texture.id))
+            })
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "visible avatar did not load");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert_eq!(requests.try_iter().filter(|&id| id == 179).count(), 1);
 }
 

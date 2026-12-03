@@ -1,4 +1,4 @@
-use super::{DesktopApp, Event, PlaylistCacheKey, Track, covers::CoverKey};
+use super::{DesktopApp, Event, Track, covers::CoverKey};
 use crate::adapters::telegram_mapping::MEDIA_FILTERS;
 use eframe::egui;
 use gramwave_application::{
@@ -14,17 +14,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-const NEARBY_ROWS: usize = 30;
-const SCAN_BATCH: usize = 64;
 const BACKGROUND_REQUESTS: usize = 2;
-const SEARCH_AVATAR_ROWS: usize = 64;
 const SEARCH_AVATAR_REQUESTS: usize = 4;
 const HEAD_ROWS: usize = 24;
 const HEAD_RETRY: Duration = Duration::from_secs(15);
 const HEAD_FRESH: Duration = crate::telegram::PLAYLIST_HEAD_AGE;
 
 pub(super) struct PlaylistView {
-    key: PlaylistCacheKey,
     tracks: Arc<Vec<Track>>,
     visible: Range<usize>,
 }
@@ -44,8 +40,6 @@ fn nearby_rows(visible: Range<usize>, len: usize, count: usize) -> impl Iterator
 struct SearchArtwork {
     chats: Vec<i64>,
     visible: Option<Range<usize>>,
-    next: usize,
-    catalog_running: bool,
 }
 
 #[derive(Default)]
@@ -78,9 +72,6 @@ impl Hover {
 #[derive(Default)]
 pub(super) struct Prefetch {
     connection: Option<u64>,
-    scope: Option<(u64, PlaylistCacheKey)>,
-    next: usize,
-    unfiltered: Option<(PlaylistCacheKey, Arc<Vec<Track>>)>,
     head_tracks: HashMap<i64, Vec<Track>>,
     head_tracks_version: u64,
     hover: Hover,
@@ -90,10 +81,10 @@ pub(super) struct Prefetch {
 }
 
 impl DesktopApp {
-    pub(crate) fn clear_hover_observation(&mut self) {
+    pub(crate) fn clear_hover_observation(&mut self, pixels_per_point: f32) {
         self.artwork_prefetch.hover.observation = None;
         self.artwork_prefetch.search.visible = None;
-        self.covers.get_mut().begin_frame();
+        self.covers.get_mut().begin_frame(pixels_per_point);
     }
 
     pub(crate) fn note_chat_hover(&mut self, chat: i64, fast: bool, scrolling: bool) {
@@ -101,27 +92,13 @@ impl DesktopApp {
     }
 
     pub(crate) fn note_search_artwork(&mut self, chats: Vec<i64>, visible: Range<usize>) {
-        let catalog_running = self.state.library().catalog_running();
         let search = &mut self.artwork_prefetch.search;
-        if search.chats != chats || search.catalog_running != catalog_running {
-            search.next = 0;
-            search.chats = chats;
-            search.catalog_running = catalog_running;
-        }
+        search.chats = chats;
         search.visible = Some(visible);
     }
 
-    pub(crate) fn note_playlist_view(
-        &mut self,
-        selected: usize,
-        tracks: Arc<Vec<Track>>,
-        visible: Range<usize>,
-    ) {
-        self.artwork_view = Some(PlaylistView {
-            key: self.playlist_cache_key(selected, &self.search),
-            tracks,
-            visible,
-        });
+    pub(crate) fn note_playlist_view(&mut self, tracks: Arc<Vec<Track>>, visible: Range<usize>) {
+        self.artwork_view = Some(PlaylistView { tracks, visible });
     }
 
     pub(super) fn request_playlist_artwork(
@@ -137,7 +114,6 @@ impl DesktopApp {
             }
             self.artwork_prefetch.heads.clear();
             self.artwork_prefetch.pages.clear();
-            self.artwork_prefetch.search.next = 0;
             self.artwork_prefetch.connection = connection;
         }
         if let Some(delay) = self
@@ -177,7 +153,7 @@ impl DesktopApp {
             .current()
             .map(|track| track.into());
         if let Some(track) = current {
-            self.prefetch_cover(ctx, &track, now, true);
+            self.prefetch_cover(&track, now, true);
         }
         let hover: Vec<_> = self
             .artwork_prefetch
@@ -187,10 +163,10 @@ impl DesktopApp {
             .copied()
             .collect();
         if let Some((chat, _, false)) = self.artwork_prefetch.hover.observation {
-            self.warm_chat_art(ctx, chat, now, false);
+            self.warm_chat_art(chat, now, false);
         }
         if let Some(&chat) = hover.first() {
-            self.warm_chat_art(ctx, chat, now, true);
+            self.warm_chat_art(chat, now, true);
             let priority = self
                 .artwork_prefetch
                 .hover
@@ -198,10 +174,10 @@ impl DesktopApp {
                 .is_some_and(|(id, _, scrolling)| id == chat && !scrolling);
             self.request_head(chat, priority);
         }
-        self.warm_search_artwork(ctx, now);
+        self.warm_search_artwork(now);
         if let Some(view) = &view {
-            for i in nearby_rows(view.visible.clone(), view.tracks.len(), NEARBY_ROWS) {
-                self.prefetch_cover(ctx, &view.tracks[i], now, true);
+            for i in nearby_rows(view.visible.clone(), view.tracks.len(), view.visible.len()) {
+                self.prefetch_cover(&view.tracks[i], now, true);
             }
         }
         let timeline = self.state.view().session.timeline();
@@ -210,78 +186,11 @@ impl DesktopApp {
             .filter_map(|i| timeline.get(i).map(Into::into))
             .collect();
         for track in upcoming {
-            self.prefetch_cover(ctx, &track, now, true);
-        }
-        if let Some(&chat) = hover.get(1) {
-            self.warm_chat_art(ctx, chat, now, true);
-            let current_running = hover.first().is_some_and(|current| {
-                self.artwork_prefetch
-                    .heads
-                    .keys()
-                    .any(|(id, _)| id == current)
-            });
-            self.request_head(chat, current_running);
-        }
-        let state = self.state.view();
-        let mut heads: Vec<_> = state
-            .chat_pins
-            .iter()
-            .chain(&state.recent_chats)
-            .copied()
-            .collect();
-        let mut seen = std::collections::HashSet::new();
-        heads.retain(|chat| seen.insert(*chat) && !hover.contains(chat));
-        for chat in heads {
-            self.warm_chat_art(ctx, chat, now, true);
-            self.request_head(chat, false);
-        }
-        if let Some(view) = view {
-            let mut key = view.key.clone();
-            key.search.clear();
-            let tracks = if view.key.search.is_empty() {
-                view.tracks
-            } else {
-                let unfiltered = &mut self.artwork_prefetch.unfiltered;
-                if unfiltered.as_ref().is_none_or(|(old, _)| *old != key) {
-                    let tracks = self
-                        .state
-                        .view()
-                        .playlists
-                        .iter()
-                        .find(|playlist| playlist.id == key.id)
-                        .into_iter()
-                        .flat_map(|playlist| playlist.tracks.iter())
-                        .filter(|track| key.filters[usize::from(track.kind)])
-                        .cloned()
-                        .map(Into::into)
-                        .collect();
-                    *unfiltered = Some((key.clone(), Arc::new(tracks)));
-                }
-                unfiltered.as_ref().unwrap().1.clone()
-            };
-            let scope = (self.state.library().connection(), key);
-            if self.artwork_prefetch.scope.as_ref() != Some(&scope) {
-                self.artwork_prefetch.scope = Some(scope);
-                self.artwork_prefetch.next = 0;
-            }
-            let start = self.artwork_prefetch.next;
-            let end = (start + SCAN_BATCH).min(tracks.len());
-            for i in start..end {
-                if self.prefetch_cover(ctx, &tracks[i], now, true)
-                    && self.artwork_prefetch.next == i
-                {
-                    self.artwork_prefetch.next += 1;
-                }
-            }
-            if self.artwork_prefetch.next == end && end < tracks.len() {
-                ctx.request_repaint();
-            }
-        } else {
-            self.artwork_prefetch.scope = None;
+            self.prefetch_cover(&track, now, true);
         }
     }
 
-    fn warm_search_artwork(&mut self, ctx: &egui::Context, now: Instant) {
+    fn warm_search_artwork(&mut self, now: Instant) {
         let Some(visible) = self
             .artwork_prefetch
             .search
@@ -291,44 +200,25 @@ impl DesktopApp {
         else {
             return;
         };
-        let mut search = std::mem::take(&mut self.artwork_prefetch.search);
-        let len = search.chats.len();
-        for i in visible
-            .clone()
-            .chain(nearby_rows(visible, len, SEARCH_AVATAR_ROWS))
-        {
-            self.warm_chat_cover(ctx, search.chats[i], now, SEARCH_AVATAR_REQUESTS);
+        let search = &self.artwork_prefetch.search;
+        let nearby: Vec<_> = nearby_rows(visible.clone(), search.chats.len(), visible.len())
+            .map(|i| search.chats[i])
+            .collect();
+        for chat in nearby {
+            self.warm_chat_cover(chat, now, SEARCH_AVATAR_REQUESTS);
         }
-        let end = (search.next + SCAN_BATCH).min(len);
-        for i in search.next..end {
-            if self.warm_chat_cover(ctx, search.chats[i], now, BACKGROUND_REQUESTS)
-                && search.next == i
-            {
-                search.next += 1;
-            }
-        }
-        if search.next == end && end < len {
-            ctx.request_repaint();
-        }
-        self.artwork_prefetch.search = search;
     }
 
-    fn warm_chat_cover(
-        &mut self,
-        ctx: &egui::Context,
-        chat: i64,
-        now: Instant,
-        limit: usize,
-    ) -> bool {
-        let _ = self.chat_cover(ctx, chat);
+    fn warm_chat_cover(&mut self, chat: i64, now: Instant, limit: usize) {
+        self.warm_chat_image(chat);
         let library = self.state.library();
         let art = library.playlist_artwork(chat);
         let force = art
             .path
             .as_deref()
             .is_some_and(|path| self.cover_needs_file(path));
-        if let Some(path) = art.path.as_deref().filter(|_| !force) {
-            return self.cover_decode_ready(path) || self.cover_decode_failed(path);
+        if art.path.is_some() && !force {
+            return;
         }
         if art.file <= 0
             || self.tg.is_none()
@@ -337,7 +227,7 @@ impl DesktopApp {
                 .artwork_retry_at(art.file)
                 .is_some_and(|at| at > now)
         {
-            return true;
+            return;
         }
         if library.media_requests_in_flight() < limit {
             self.library_command(LibraryCommand::RequestArtwork {
@@ -346,18 +236,12 @@ impl DesktopApp {
                 force,
             });
         }
-        false
     }
 
-    fn warm_chat_art(&mut self, ctx: &egui::Context, chat: i64, now: Instant, network: bool) {
-        self.warm_chat_cover(
-            ctx,
-            chat,
-            now,
-            if network { BACKGROUND_REQUESTS } else { 0 },
-        );
+    fn warm_chat_art(&mut self, chat: i64, now: Instant, network: bool) {
+        self.warm_chat_cover(chat, now, if network { BACKGROUND_REQUESTS } else { 0 });
         for track in self.chat_head_tracks(chat) {
-            self.prefetch_cover(ctx, &track, now, network);
+            self.prefetch_cover(&track, now, network);
         }
         let mut preview: Vec<_> = (0..3)
             .filter(|&kind| playlist_filter(&self.state, chat, kind))
@@ -373,7 +257,7 @@ impl DesktopApp {
             let path = self
                 .artwork_path(track.image_file)
                 .or(track.image_path.as_deref());
-            let _ = self.cover_texture(ctx, CoverKey::Track(track.id()), path, false);
+            self.warm_cover(CoverKey::Track(track.id()), path, false);
             if network
                 && path.is_none()
                 && self.state.library().media_requests_in_flight() < BACKGROUND_REQUESTS
@@ -411,18 +295,18 @@ impl DesktopApp {
         tracks
     }
 
-    pub(crate) fn warm_initial_covers(&mut self, ctx: &egui::Context) {
-        self.covers.get_mut().begin_frame();
+    pub(crate) fn warm_initial_covers(&mut self, pixels_per_point: f32) {
+        self.covers.get_mut().begin_frame(pixels_per_point);
         if let Some(track) = self.state.view().session.current() {
-            let _ = self.track_cover(ctx, &track.into());
+            self.warm_track_image(&track.into());
         }
         if let Some(chat) = self.opened_chat {
-            let _ = self.chat_cover(ctx, chat);
+            self.warm_chat_image(chat);
             for track in self.chat_head_tracks(chat) {
-                let _ = self.track_cover(ctx, &track);
+                self.warm_track_image(&track);
             }
         }
-        self.pump_cover_decodes(ctx);
+        self.pump_cover_decodes(0);
     }
 
     fn request_head(&mut self, chat: i64, priority: bool) {
@@ -506,25 +390,19 @@ impl DesktopApp {
             .insert((chat, kind), (at, tracks));
     }
 
-    fn prefetch_cover(
-        &mut self,
-        ctx: &egui::Context,
-        track: &Track,
-        now: Instant,
-        network: bool,
-    ) -> bool {
+    fn prefetch_cover(&mut self, track: &Track, now: Instant, network: bool) {
         let track = self.media_track(track.metadata());
-        let ready = self.track_cover(ctx, &track).is_some();
+        self.warm_track_image(&track);
         let library = self.state.library();
         let command = if track.file != 0 {
             let id = track.image_file;
             if id <= 0 || library.artwork_retry_at(id).is_some_and(|at| at > now) {
-                return true;
+                return;
             }
             if let Some(path) = track.image_path.as_deref()
                 && !self.cover_needs_file(path)
             {
-                return ready || self.cover_decode_failed(path);
+                return;
             }
             LibraryCommand::RequestArtwork {
                 id,
@@ -536,7 +414,7 @@ impl DesktopApp {
                 .media_retry_at(track.id())
                 .is_some_and(|at| at > now)
             {
-                return true;
+                return;
             }
             LibraryCommand::RequestMedia {
                 track: track.metadata(),
@@ -550,7 +428,6 @@ impl DesktopApp {
         {
             self.library_command(command);
         }
-        false
     }
 }
 
@@ -658,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn prefetch_prioritizes_a_jump_and_finishes_the_open_playlist() {
+    fn prefetch_follows_a_jump_without_warming_distant_rows() {
         const TRACKS: i64 = 104;
         let mut app = DesktopApp::new_at(Default::default(), true);
         app.state = AppCore::new(State {
@@ -710,7 +587,7 @@ mod tests {
                     app.track_wanted.push(view);
                 }
             }
-            app.note_playlist_view(0, tracks.clone(), visible);
+            app.note_playlist_view(tracks.clone(), visible);
             app.request_visible_media(&ctx);
             now
         };
@@ -724,13 +601,17 @@ mod tests {
             app.artwork_path(1048).is_none(),
             "distant background row ran ahead of the jump"
         );
-        while app.artwork_prefetch.next < TRACKS as usize {
+        while app.artwork_path(1080).is_none() || app.artwork_path(1082).is_none() {
             assert!(tick(&mut app, 80..81) < deadline);
             thread::sleep(Duration::from_millis(1));
         }
         let mut ids: Vec<_> = downloads.try_iter().collect();
         ids.sort_unstable();
-        assert_eq!(ids, (1001..=1000 + TRACKS).collect::<Vec<_>>());
+        assert!(ids.ends_with(&[1080, 1081, 1082]));
+        assert!(
+            ids.iter()
+                .all(|id| [1001, 1002, 1080, 1081, 1082].contains(id))
+        );
         assert!(Arc::ptr_eq(&tracks, &app.playlist_tracks(0)));
     }
 }

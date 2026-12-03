@@ -412,8 +412,9 @@ impl DesktopApp {
         }
         self.track_wanted = tracks;
         self.image_wanted = images;
+        let visible = self.covers.get_mut().visible_requests();
         self.request_playlist_artwork(ctx, artwork_view, now);
-        self.pump_cover_decodes(ctx);
+        self.pump_cover_decodes(visible);
         if let Some(at) = retry {
             ctx.request_repaint_after(at.saturating_duration_since(std::time::Instant::now()));
         }

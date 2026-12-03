@@ -1,6 +1,6 @@
 use crate::{
     error::AppError,
-    media::{MediaPlaylist, MediaTrack},
+    media::{MediaPlaylist, MediaTrack, RuntimeMedia},
 };
 use gramwave_domain::{MediaKind, TrackId};
 use std::{future::Future, pin::Pin};
@@ -105,7 +105,7 @@ pub trait TelegramGateway: Send + Sync {
         &'a self,
         id: TrackId,
         cancel: &'a CancellationToken,
-    ) -> GatewayFuture<'a, MediaTrack>;
+    ) -> GatewayFuture<'a, RuntimeMedia>;
     fn file<'a>(
         &'a self,
         id: i64,

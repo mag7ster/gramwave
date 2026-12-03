@@ -11,6 +11,8 @@ use std::{
 };
 
 const TEXTURES: usize = 512;
+const COVER_BYTES: usize = 8 * 1024 * 1024;
+const COVER_EDGE: u32 = 160;
 const HINTS: usize = 4096;
 const DECODES: usize = 2;
 
@@ -51,6 +53,7 @@ struct Hint {
 }
 
 pub(crate) struct DecodedCover {
+    detail: u32,
     pixels: egui::ColorImage,
     hint: Option<Hint>,
 }
@@ -68,13 +71,24 @@ struct Cover {
     used: Instant,
 }
 
+impl Cover {
+    fn bytes(&self) -> usize {
+        self.decoded.pixels.pixels.len()
+            * size_of::<egui::Color32>()
+            * (1 + usize::from(self.texture.is_some()))
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Covers {
     root: Option<PathBuf>,
     connection: Option<u64>,
     generation: u64,
+    track_edge: u32,
     ready: HashMap<String, Cover>,
     pending: HashSet<String>,
+    painted: HashSet<String>,
+    speculative: Option<String>,
     failed: HashMap<String, CoverMiss>,
     stale: HashSet<String>,
     shown: HashMap<CoverKey, String>,
@@ -85,8 +99,32 @@ pub(crate) struct Covers {
 }
 
 impl Covers {
-    pub(super) fn begin_frame(&mut self) {
+    pub(super) fn begin_frame(&mut self, pixels_per_point: f32) {
+        self.track_edge = ((crate::screens::NOW_PLAYING_ARTWORK_SIZE * pixels_per_point).ceil()
+            as u32)
+            .clamp(1, COVER_EDGE)
+            .next_multiple_of(16);
         self.wanted.clear();
+        self.painted.clear();
+    }
+
+    pub(super) fn visible_requests(&self) -> usize {
+        self.wanted.len()
+    }
+
+    fn trim(&mut self) {
+        let mut bytes: usize = self.ready.values().map(Cover::bytes).sum();
+        while bytes > COVER_BYTES || self.ready.len() > TEXTURES {
+            let victim = self
+                .ready
+                .iter()
+                .min_by_key(|(path, cover)| (self.painted.contains(path.as_str()), cover.used))
+                .map(|(path, _)| path.clone())
+                .unwrap();
+            bytes -= self.ready.remove(&victim).unwrap().bytes();
+            self.stale.remove(&victim);
+            self.shown.retain(|_, path| *path != victim);
+        }
     }
 
     pub(super) fn open(root: &Path, demo: bool) -> Self {
@@ -252,6 +290,9 @@ impl Covers {
         result: Result<DecodedCover, CoverMiss>,
     ) {
         self.pending.remove(&path);
+        if self.speculative.as_deref() == Some(&path) {
+            self.speculative = None;
+        }
         if generation != self.generation {
             return;
         }
@@ -266,6 +307,7 @@ impl Covers {
                         used: Instant::now(),
                     },
                 );
+                self.trim();
             }
             Err(CoverMiss::Interrupted) => {}
             Err(error) => {
@@ -289,6 +331,10 @@ impl DesktopApp {
     ) -> Option<egui::load::SizedTexture> {
         let mut covers = self.covers.borrow_mut();
         let path = covers.request(key, path, absent)?.to_owned();
+        if !covers.ready.contains_key(&path) {
+            return None;
+        }
+        covers.painted.insert(path.clone());
         let cover = covers.ready.get_mut(&path)?;
         cover.used = Instant::now();
         let texture = cover.texture.get_or_insert_with(|| {
@@ -306,13 +352,31 @@ impl DesktopApp {
         ctx: &egui::Context,
         track: &crate::Track,
     ) -> Option<egui::load::SizedTexture> {
-        self.cover_texture(
-            ctx,
+        let (key, path, absent) = self.track_image(track);
+        self.cover_texture(ctx, key, path, absent)
+    }
+
+    fn track_image<'a>(&self, track: &'a crate::Track) -> (CoverKey, Option<&'a str>, bool) {
+        (
             CoverKey::Track(track.id()),
             track.image_path.as_deref(),
             (track.file != 0 && track.image_file <= 0 && track.image_path.is_none())
                 || (track.file == 0 && self.state.library().source_changed(track.id())),
         )
+    }
+
+    pub(super) fn warm_track_image(&self, track: &crate::Track) {
+        let (key, path, absent) = self.track_image(track);
+        self.warm_cover(key, path, absent);
+    }
+
+    pub(super) fn warm_chat_image(&self, chat: i64) {
+        let art = self.state.library().playlist_artwork(chat);
+        self.warm_cover(CoverKey::Chat(chat), art.path.as_deref(), false);
+    }
+
+    pub(super) fn warm_cover(&self, key: CoverKey, path: Option<&str>, absent: bool) {
+        self.covers.borrow_mut().request(key, path, absent);
     }
 
     pub(crate) fn chat_cover(
@@ -331,51 +395,41 @@ impl DesktopApp {
         )
     }
 
-    pub(super) fn pump_cover_decodes(&self, ctx: &egui::Context) {
+    pub(super) fn pump_cover_decodes(&self, visible: usize) {
         let mut covers = self.covers.borrow_mut();
         let wanted = std::mem::take(&mut covers.wanted);
         let generation = covers.generation;
-        let hot: HashSet<_> = wanted
-            .iter()
-            .take(128)
-            .flat_map(|(key, path, _)| {
-                std::iter::once(path.clone()).chain(covers.shown.get(key).cloned())
-            })
-            .collect();
-        while covers.ready.len() > TEXTURES {
-            let victim = covers
-                .ready
-                .iter()
-                .filter(|(path, _)| !hot.contains(path.as_str()))
-                .min_by_key(|(_, cover)| cover.used)
-                .map(|(path, _)| path.clone());
-            let Some(victim) = victim else { break };
-            covers.ready.remove(&victim);
-            covers.stale.remove(&victim);
-            covers.shown.retain(|_, path| path != &victim);
+        covers.trim();
+        if covers.shown.len() > HINTS {
+            let wanted_keys: HashSet<_> = wanted.iter().map(|(key, _, _)| *key).collect();
+            covers.shown.retain(|key, _| wanted_keys.contains(key));
         }
-        let mut uploads = 0;
-        for (key, path, hint) in wanted {
-            if covers.ready.contains_key(&path) && !covers.stale.contains(&path) {
+        for (index, (key, path, hint)) in wanted.into_iter().enumerate() {
+            let edge = match key {
+                CoverKey::Chat(_) => COVER_EDGE,
+                CoverKey::Track(_) => covers.track_edge.max(16),
+            };
+            if covers
+                .ready
+                .get(&path)
+                .is_some_and(|cover| cover.decoded.detail >= edge)
+                && !covers.stale.contains(&path)
+            {
                 if hint.is_none() || !covers.shown.contains_key(&key) {
                     covers.bind(key, &path);
                 }
-                let cover = covers.ready.get_mut(&path).unwrap();
-                if cover.texture.is_none() && uploads < 16 {
-                    cover.texture = Some(ctx.load_texture(
-                        "cover",
-                        cover.decoded.pixels.clone(),
-                        egui::TextureOptions::LINEAR,
-                    ));
-                    uploads += 1;
-                }
                 continue;
             }
+            let speculative = index >= visible;
             if covers.pending.len() >= DECODES
+                || (speculative && covers.speculative.is_some())
                 || covers.failed.contains_key(&path)
                 || !covers.pending.insert(path.clone())
             {
                 continue;
+            }
+            if speculative {
+                covers.speculative = Some(path.clone());
             }
             let root = covers.root.clone();
             let failed = path.clone();
@@ -385,7 +439,7 @@ impl DesktopApp {
                 async move {
                     let work_path = path.clone();
                     let result = tokio::task::spawn_blocking(move || {
-                        decode(&work_path, root.as_deref(), hint.as_ref()).ok_or_else(|| {
+                        decode(&work_path, root.as_deref(), hint.as_ref(), edge).ok_or_else(|| {
                             if Path::new(&work_path).is_file() {
                                 CoverMiss::Invalid
                             } else {
@@ -404,21 +458,12 @@ impl DesktopApp {
         }
     }
 
-    pub(super) fn cover_decode_ready(&self, path: &str) -> bool {
-        let covers = self.covers.borrow();
-        covers.ready.contains_key(path) && !covers.stale.contains(path)
-    }
-
-    pub(super) fn cover_decode_failed(&self, path: &str) -> bool {
-        self.covers.borrow().failed.contains_key(path)
-    }
-
     pub(super) fn cover_needs_file(&self, path: &str) -> bool {
         self.covers.borrow().failed.get(path) == Some(&CoverMiss::Missing)
     }
 }
 
-fn decode(path: &str, root: Option<&Path>, hint: Option<&Hint>) -> Option<DecodedCover> {
+fn decode(path: &str, root: Option<&Path>, hint: Option<&Hint>, edge: u32) -> Option<DecodedCover> {
     let local = |root: &Path| {
         let cache = root.join("cache").canonicalize().ok()?;
         let path = Path::new(path).canonicalize().ok()?;
@@ -444,13 +489,15 @@ fn decode(path: &str, root: Option<&Path>, hint: Option<&Hint>) -> Option<Decode
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
     let image = reader.decode().ok()?;
-    let image = if image.width().max(image.height()) > 160 {
-        image.thumbnail(160, 160)
+    let (image, detail) = if image.width().max(image.height()) > edge {
+        (image.thumbnail(edge, edge), edge)
     } else {
-        image
+        // The entire source is already available at its native resolution.
+        (image, COVER_EDGE)
     };
     let pixels = image.into_rgba8();
     Some(DecodedCover {
+        detail,
         pixels: egui::ColorImage::from_rgba_unmultiplied(
             [pixels.width() as usize, pixels.height() as usize],
             pixels.as_raw(),
@@ -479,7 +526,7 @@ mod tests {
         let path = path.to_str().unwrap();
         let key = CoverKey::Chat(42);
         let mut covers = Covers::open(profile.path(), false);
-        let decoded = decode(path, Some(profile.path()), None).unwrap();
+        let decoded = decode(path, Some(profile.path()), None, COVER_EDGE).unwrap();
         covers.complete(0, path.to_owned(), Ok(decoded));
         assert_eq!(covers.request(key, Some(path), false), Some(path));
         covers.save();
@@ -488,12 +535,61 @@ mod tests {
         assert!(reopened.request(key, None, false).is_none());
         let (_, path, hint) = reopened.wanted.pop().unwrap();
         let hint = hint.unwrap();
-        let decoded = decode(&path, Some(profile.path()), Some(&hint)).unwrap();
+        let decoded = decode(&path, Some(profile.path()), Some(&hint), COVER_EDGE).unwrap();
         assert_eq!(decoded.pixels.size, [4, 4]);
         std::fs::write(&path, b"changed").unwrap();
-        assert!(decode(&path, Some(profile.path()), Some(&hint)).is_none());
+        assert!(decode(&path, Some(profile.path()), Some(&hint), COVER_EDGE).is_none());
         reopened.clear(Some(42));
         assert!(Covers::open(profile.path(), false).hints.is_empty());
+    }
+
+    #[test]
+    fn track_covers_match_display_scale_and_reuse_small_sources() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        let image = image::RgbImage::from_pixel(120, 60, image::Rgb([12, 34, 56]));
+        image
+            .save_with_format(path, image::ImageFormat::Png)
+            .unwrap();
+        let mut covers = Covers::default();
+        covers.begin_frame(1.);
+        let small = decode(path, None, None, covers.track_edge).unwrap();
+        assert_eq!(small.pixels.size, [48, 24]);
+        covers.begin_frame(2.);
+        assert!(small.detail < covers.track_edge);
+        let large = decode(path, None, None, covers.track_edge).unwrap();
+        assert_eq!(large.pixels.size, [96, 48]);
+        covers.begin_frame(3.);
+        let native = decode(path, None, None, covers.track_edge).unwrap();
+        assert_eq!(native.pixels.size, [120, 60]);
+        assert_eq!(native.detail, COVER_EDGE);
+    }
+
+    #[test]
+    fn cover_budget_evicts_older_images_before_painted_ones() {
+        let mut covers = Covers::default();
+        let image = || DecodedCover {
+            detail: COVER_EDGE,
+            pixels: egui::ColorImage::filled([160, 160], egui::Color32::WHITE),
+            hint: None,
+        };
+        let ctx = egui::Context::default();
+        covers.complete(0, "visible".into(), Ok(image()));
+        let cover = covers.ready.get_mut("visible").unwrap();
+        cover.texture = Some(ctx.load_texture(
+            "cover",
+            cover.decoded.pixels.clone(),
+            egui::TextureOptions::LINEAR,
+        ));
+        covers.painted.insert("visible".into());
+        covers.bind(CoverKey::Chat(1), "visible");
+        for i in 0..200 {
+            covers.complete(0, i.to_string(), Ok(image()));
+        }
+        assert!(covers.ready.values().map(Cover::bytes).sum::<usize>() <= COVER_BYTES);
+        assert!(covers.ready.contains_key("visible"));
+        assert!(!covers.ready.contains_key("0"));
+        assert_eq!(covers.shown[&CoverKey::Chat(1)], "visible");
     }
 
     #[test]
@@ -501,6 +597,7 @@ mod tests {
         let key = CoverKey::Chat(42);
         let mut covers = Covers::default();
         let decoded = || DecodedCover {
+            detail: COVER_EDGE,
             pixels: egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
             hint: None,
         };

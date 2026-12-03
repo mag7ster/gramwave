@@ -256,3 +256,34 @@ fn speculative_range_yields_to_playback_on_the_same_file() {
         drop(promoted);
     });
 }
+
+#[test]
+fn message_resolution_keeps_recent_media_and_releases_old_or_failed_entries() {
+    use gramwave_application::telegram::TelegramGateway;
+    let tg = Telegram::mock_rpc(|request| {
+        let message = request["message_id"].as_i64().unwrap();
+        json!({"id": message, "content": {
+            "@type": "messageAudio", "audio": {"audio": {"id": message}}
+        }})
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let id = |message| crate::domain::TrackId { chat: 1, message };
+    runtime.block_on(async {
+        assert!(tg.message(id(0), &cancel).await.is_err());
+        for message in 1..=RESOLVED_MEDIA_LIMIT as i64 + 1 {
+            assert_eq!(
+                tg.message(id(message), &cancel).await.unwrap().file,
+                message
+            );
+        }
+    });
+    let cache = tg.resolved.lock().unwrap();
+    assert_eq!(cache.len(), RESOLVED_MEDIA_LIMIT);
+    assert!(!cache.contains_key(&id(0)));
+    assert!(!cache.contains_key(&id(1)));
+    assert!(cache.contains_key(&id(RESOLVED_MEDIA_LIMIT as i64 + 1)));
+}

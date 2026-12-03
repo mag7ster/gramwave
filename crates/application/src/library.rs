@@ -379,16 +379,16 @@ impl LibraryCore {
     pub(crate) fn update_file(&mut self, file: TelegramFile) -> Option<String> {
         let evicted = !file.complete && file.path.is_none();
         let mut forgotten = None;
-        if file.complete {
-            if let Some(path) = &file.path {
-                forgotten = self.cache_artwork(file.id, path.clone());
-            }
-        } else if evicted {
+        let mut known_artwork = self.artwork.contains_key(&file.id)
+            || self.artwork_requests.contains_key(&file.id)
+            || self.chat_artwork.values().any(|art| art.file == file.id);
+        if evicted {
             forgotten = self.forget_artwork(file.id);
             self.artwork_retry.remove(&file.id);
         }
         let mut changed = false;
         for media in self.runtime.values_mut() {
+            known_artwork |= media.image_file == file.id;
             if media.file == file.id {
                 let cached = if file.complete {
                     file.path.clone()
@@ -403,6 +403,12 @@ impl LibraryCore {
         }
         if changed {
             self.media_version = self.media_version.wrapping_add(1);
+        }
+        if file.complete
+            && known_artwork
+            && let Some(path) = file.path
+        {
+            forgotten = self.cache_artwork(file.id, path);
         }
         forgotten
     }
