@@ -365,12 +365,20 @@ jobs:
         with:
           name: prepared-tap
           path: ${{ env.WORK }}
+      - uses: cue-labs/setup-cue@d4f3b5b58e59f339fa908a9b9b749c256acd6a14 # v2.0.0
+        with:
+          version: v0.18.0
       - name: Check and collect packages
+        shell: bash
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           snapshot=$(git -C "$WORK/tap" rev-parse HEAD)
           test "$(git -C "$WORK/tap" rev-parse HEAD^)" = "$TAP_BASE"
-          python3 scripts/assemble-release.py "$WORK" "$TAG" "$snapshot"
+          cue cmd -t "work=$WORK" -t "tag=$TAG" -t "snapshot=$snapshot" assemble ./packaging/release
+      - name: Write release checksums
+        shell: bash
+        working-directory: ${{ env.WORK }}/dist
+        run: sha256sum -- *.tar.gz *.exe | LC_ALL=C sort -k2 > SHA256SUMS
       - name: Merge Homebrew bottle metadata
         run: |
           sudo chown 1000:1000 "$WORK/dist"

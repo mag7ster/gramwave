@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,11 +16,12 @@ def load_script(name):
     return module
 
 
-assemble = load_script("assemble-release")
 github = load_script("github-release-assets")
 
 
 class ReleaseAssemblyTests(unittest.TestCase):
+    snapshot = "a" * 40
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -34,12 +36,12 @@ class ReleaseAssemblyTests(unittest.TestCase):
             recipe = {"mag7ster/gramwave/gramwave": {
                 "formula": {
                     "path": "Library/Taps/mag7ster/homebrew-gramwave/Formula/gramwave.rb",
-                    "tap_git_revision": "prepared",
+                    "tap_git_revision": self.snapshot,
                 },
                 "bottle": {
                     "root_url": "https://github.com/mag7ster/gramwave/releases/download/v1.0.0",
                     "rebuild": 0,
-                    "tags": {arch: {"filename": filename, "sha256": assemble.digest(bottle)}},
+                    "tags": {arch: {"filename": filename, "sha256": hashlib.sha256(bottle.read_bytes()).hexdigest()}},
                 },
             }}
             (source / f"gramwave--1.0.0.{arch}.bottle.json").write_text(json.dumps(recipe))
@@ -48,27 +50,46 @@ class ReleaseAssemblyTests(unittest.TestCase):
             source.mkdir()
             (source / f"gramwave-windows-{arch}.exe").write_bytes(arch.encode())
 
-    def test_artifacts_are_collected_with_checksums_and_original_metadata(self):
-        assemble.assemble(self.work, "v1.0.0", "prepared")
-        sums = (self.work / "dist/SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(sums), 5)
-        self.assertTrue(any(line.endswith("gramwave-windows-arm64.exe") for line in sums))
-        self.assertEqual(len(list((self.work / "metadata").glob("*.json"))), 3)
+    def assemble(self, snapshot=None):
+        return subprocess.run(
+            ["cue", "cmd", "-t", f"work={self.work}", "-t", "tag=v1.0.0",
+             "-t", f"snapshot={snapshot or self.snapshot}", "assemble", "./packaging/release"],
+            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
+        )
+
+    def assert_rejected(self, error, snapshot=None):
+        result = self.assemble(snapshot)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(error, result.stderr)
+
+    def test_artifacts_are_collected_with_original_metadata(self):
+        result = self.assemble()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        dist = {file.name for file in (self.work / "dist").iterdir()}
+        self.assertEqual(len(dist), 5)
+        self.assertIn("gramwave-windows-arm64.exe", dist)
+        metadata = self.work / "metadata/gramwave-arm64_linux.json"
+        original, = (self.work / "inputs/homebrew-arm64_linux").glob("*.json")
+        self.assertEqual(json.loads(metadata.read_text()), json.loads(original.read_text()))
 
     def test_differing_snapshot_fails_assembly(self):
-        with self.assertRaisesRegex(SystemExit, "Unexpected gramwave bottle metadata"):
-            assemble.assemble(self.work, "v1.0.0", "other")
+        self.assert_rejected("tap_git_revision", "b" * 40)
+
+    def test_missing_required_metadata_fails_assembly(self):
+        recipe, = (self.work / "inputs/homebrew-arm64_linux").glob("*.json")
+        metadata = json.loads(recipe.read_text())
+        del metadata["mag7ster/gramwave/gramwave"]["bottle"]["rebuild"]
+        recipe.write_text(json.dumps(metadata))
+        self.assert_rejected("storeMetadata.contents")
 
     def test_bad_checksum_fails_assembly(self):
-        bottle = next((self.work / "inputs/homebrew-arm64_linux").glob("*.tar.gz"))
+        bottle, = (self.work / "inputs/homebrew-arm64_linux").glob("*.tar.gz")
         bottle.write_bytes(b"corrupt")
-        with self.assertRaisesRegex(SystemExit, "Bottle checksum mismatch"):
-            assemble.assemble(self.work, "v1.0.0", "prepared")
+        self.assert_rejected("did NOT match")
 
     def test_requested_tdlib_bottles_must_exist(self):
         (self.work / "tdlib-bottles").write_text("true\n")
-        with self.assertRaisesRegex(SystemExit, "Expected one gramwave-tdlib bottle"):
-            assemble.assemble(self.work, "v1.0.0", "prepared")
+        self.assert_rejected("gramwave-tdlib")
 
 
 class GitHubReleaseTests(unittest.TestCase):

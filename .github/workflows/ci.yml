@@ -44,6 +44,9 @@ jobs:
           bash -n scripts/homebrew-bottle.sh
       - name: Check Windows TDLib build presets
         run: cmake --list-presets=all -S packaging/windows-tdlib
+      - uses: cue-labs/setup-cue@d4f3b5b58e59f339fa908a9b9b749c256acd6a14 # v2.0.0
+        with:
+          version: v0.18.0
       - name: Test release assembly and publication
         run: python3 -B -m unittest discover -s scripts/tests
       - name: Prepare a formula update and two local taps
