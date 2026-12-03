@@ -7,13 +7,14 @@
     work: "{{ lookup('ansible.builtin.env', 'WORK') }}"
     dist: "{{ work }}/dist"
     arch: "{{ lookup('ansible.builtin.env', 'BOTTLE_ARCH') }}"
-    native_arch: {x86_64_linux: x86_64, arm64_linux: aarch64, arm64_sequoia: arm64}
+    targets: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../homebrew-targets.json') | from_json }}"
+    target: "{{ targets | selectattr('arch', 'equalto', arch) | first | default({}) }}"
     mode: "{{ lookup('ansible.builtin.env', 'BOTTLE_MODE') }}"
     version: "{{ lookup('ansible.builtin.env', 'TAG') | regex_replace('^v', '') }}"
     tap: mag7ster/gramwave
     gramwave: "{{ tap }}/gramwave"
     tdlib: "{{ tap }}/gramwave-tdlib"
-    linux: "{{ arch != 'arm64_sequoia' }}"
+    linux: "{{ target.os == 'linux' }}"
     execution: "{{ ['docker', 'exec', 'gramwave-homebrew'] if linux else [] }}"
     brew_work: "{{ '/work' if linux else work }}"
     manifests: "{{ query('ansible.builtin.fileglob', dist ~ '/*.bottle.json') }}"
@@ -26,14 +27,14 @@
       ansible.builtin.assert:
         that:
           - mode in ['build', 'verify']
-          - arch in native_arch
+          - target.os | default('') in ['linux', 'macos']
 
     - name: Confirm the runner architecture
       ansible.builtin.command:
         argv: "{{ execution + ['uname', '-m'] }}"
       register: machine
       changed_when: false
-      failed_when: machine.rc != 0 or machine.stdout != native_arch[arch]
+      failed_when: machine.rc != 0 or machine.stdout != target.machine
 
     - name: Require Linux bottles compatible with glibc 2.39
       ansible.builtin.command:
@@ -66,8 +67,32 @@
         argv: "{{ execution + ['brew', 'trust', '--tap', tap] }}"
 
     - name: Build selected bottles
-      ansible.builtin.import_tasks: build.yml
       when: mode == 'build'
+      block:
+        - name: Reuse the published TDLib bottle or build the prepared revision
+          vars:
+            tdlib_bottles: "{{ lookup('ansible.builtin.file', work ~ '/tdlib-bottles') }}"
+          when: linux
+          block:
+            - name: Require an explicit TDLib build decision
+              ansible.builtin.assert:
+                that: tdlib_bottles in ['true', 'false']
+
+            - name: Install the published TDLib bottle
+              ansible.builtin.command:
+                argv: "{{ execution + ['brew', 'install', tdlib] }}"
+              when: tdlib_bottles == 'false'
+
+            - name: Build a missing TDLib bottle
+              ansible.builtin.include_tasks: build-bottle.yml
+              vars:
+                formula: gramwave-tdlib
+              when: tdlib_bottles == 'true'
+
+        - name: Build the Gramwave bottle
+          ansible.builtin.include_tasks: build-bottle.yml
+          vars:
+            formula: gramwave
 
     - name: Verify the installed bottles
       ansible.builtin.import_tasks: verify.yml
