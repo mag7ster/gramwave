@@ -39,7 +39,7 @@ def collect_bottle(directory, name, arch, url, snapshot, dist, metadata):
     shutil.copyfile(files[0], metadata / f"{name}-{arch}.json")
 
 
-def assemble(work, tag, base, snapshot):
+def assemble(work, tag, snapshot):
     inputs, dist, metadata = (work / name for name in ("inputs", "dist", "metadata"))
     build_tdlib = (work / "tdlib-bottles").read_text().strip()
     if build_tdlib not in ("true", "false"):
@@ -58,13 +58,12 @@ def assemble(work, tag, base, snapshot):
     for arch in ("x64", "arm64"):
         name = f"gramwave-windows-{arch}.exe"
         shutil.copyfile(inputs / f"windows-{arch}" / name, dist / name)
-    (dist / "base").write_text(base + "\n")
-    files = sorted(path for path in dist.iterdir() if path.name != "base")
+    files = sorted(dist.iterdir())
     with (dist / "SHA256SUMS").open("w") as sums:
         for path in files:
             print(f"{digest(path)}  {path.name}", file=sums)
 
 
 if __name__ == "__main__":
-    work, tag, base, snapshot = sys.argv[1:]
-    assemble(Path(work), tag, base, snapshot)
+    work, tag, snapshot = sys.argv[1:]
+    assemble(Path(work), tag, snapshot)

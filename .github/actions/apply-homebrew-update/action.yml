@@ -1,0 +1,36 @@
+name: Apply the Homebrew tap update
+description: Stage the verified formula commit on the current tap branch
+inputs:
+  tap:
+    description: Path to the tap checkout
+    required: true
+  bundle:
+    description: Git bundle containing the formula update
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Apply the bottled formulae
+      shell: bash
+      working-directory: ${{ inputs.tap }}
+      env:
+        BUNDLE: ${{ inputs.bundle }}
+      run: |
+        git fetch --no-tags "$BUNDLE" refs/heads/main
+        update=$(git rev-parse FETCH_HEAD)
+        base=$(git rev-parse "$update^")
+        git diff --exit-code "$base" "$update" -- . ':!Formula'
+        mapfile -d '' -t formulae < <(git diff --name-only -z "$base" "$update" -- Formula)
+        if git diff --quiet "$base" "$update" -- Formula/gramwave.rb; then
+          echo "Missing Gramwave formula update in the verified bundle" >&2
+          exit 1
+        fi
+        if git diff --quiet "$update" HEAD -- "${formulae[@]}"; then
+          exit 0
+        fi
+        if ! git diff --quiet "$base" HEAD -- Formula; then
+          echo "A formula changed in the tap after the build started" >&2
+          exit 1
+        fi
+        git -c user.name=github-actions[bot] \
+          -c user.email=41898282+github-actions[bot]@users.noreply.github.com cherry-pick "$update"
