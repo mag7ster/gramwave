@@ -1,0 +1,52 @@
+name: Verify the Windows package
+description: Check the PE metadata and run the standalone executable with a system-only PATH.
+inputs:
+  executable:
+    description: Path to the packaged executable.
+    required: true
+  architecture:
+    description: Expected Windows architecture.
+    required: true
+  tag:
+    description: Release tag to compare with the application version.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Check executable metadata
+      shell: pwsh
+      env:
+        EXECUTABLE: ${{ inputs.executable }}
+        ARCHITECTURE: ${{ inputs.architecture }}
+      run: |
+        $PSNativeCommandUseErrorActionPreference = $true
+        $exe = (Resolve-Path -LiteralPath $env:EXECUTABLE).Path
+        $rules = Import-PowerShellDataFile -LiteralPath "$env:GITHUB_ACTION_PATH/package.psd1"
+        $machine = $rules.Architecture[$env:ARCHITECTURE]
+        if (!$machine) { throw "Unsupported architecture $env:ARCHITECTURE" }
+
+        $metadata = llvm-readobj --file-headers --coff-imports --coff-resources $exe | Out-String
+        $required = $rules.Required + @{ 'PE architecture' = $machine }
+        foreach ($rule in $required.GetEnumerator()) {
+          if ($metadata -notmatch $rule.Value) { throw "Missing $($rule.Key) in $exe" }
+        }
+        $prefixes = ($rules.ForbiddenDllPrefixes | ForEach-Object { [regex]::Escape($_) }) -join '|'
+        if ($metadata -match "(?m)^\s*Name:\s*(($prefixes)[^\s]*\.dll)") {
+          throw "Unexpected DLL import $($Matches[1]) in $exe"
+        }
+    - name: Run the standalone executable
+      shell: pwsh
+      env:
+        EXECUTABLE: ${{ inputs.executable }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        $exe = (Resolve-Path -LiteralPath $env:EXECUTABLE).Path
+        $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+        $versionFile = Join-Path $env:RUNNER_TEMP 'gramwave-version.txt'
+        $process = Start-Process -FilePath $exe -ArgumentList '--version' -WorkingDirectory $env:RUNNER_TEMP `
+          -RedirectStandardOutput $versionFile -Wait -PassThru
+        if ($process.ExitCode -ne 0) { throw "Gramwave exited with code $($process.ExitCode)" }
+        $version = (Get-Content -LiteralPath $versionFile -Raw).Trim()
+        if ($version -ne "gramwave $($env:TAG.Substring(1))") {
+          throw "Unexpected standalone Gramwave version: $version"
+        }

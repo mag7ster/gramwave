@@ -354,9 +354,9 @@ jobs:
           path: .release-tools
           sparse-checkout: |
             .github/actions/setup-windows-tdlib
+            .github/actions/verify-windows-package
             packaging/windows
             packaging/windows-tdlib
-            scripts
           persist-credentials: false
       - uses: ./.release-tools/.github/actions/setup-windows-tdlib
         with:
@@ -401,10 +401,11 @@ jobs:
         shell: pwsh
         run: Remove-Item -LiteralPath "$env:RUNNER_TEMP/gramwave-telegram.conf" -ErrorAction SilentlyContinue
       - name: Verify Windows executable
-        shell: pwsh
-        env:
-          TAG: ${{ needs.source.outputs.tag }}
-        run: ./.release-tools/scripts/verify-windows-package.ps1 -Executable gramwave-windows-${{ matrix.arch }}.exe -Architecture ${{ matrix.arch }} -Tag $env:TAG
+        uses: ./.release-tools/.github/actions/verify-windows-package
+        with:
+          executable: gramwave-windows-${{ matrix.arch }}.exe
+          architecture: ${{ matrix.arch }}
+          tag: ${{ needs.source.outputs.tag }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-${{ matrix.arch }}
