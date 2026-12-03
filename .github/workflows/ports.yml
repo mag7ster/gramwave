@@ -3,6 +3,13 @@ name: Native ports
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore:
+      - AGENTS.md
+      - ARCHITECTURE.md
+      - DESIGN.md
+      - README.md
+      - vendor/symphonia-format-isomp4/GRAMWAVE.md
+      - vendor/symphonia-format-isomp4/README.md
   workflow_dispatch:
   workflow_call:
     inputs:

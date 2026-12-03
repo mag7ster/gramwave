@@ -3,6 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - AGENTS.md
+      - ARCHITECTURE.md
+      - DESIGN.md
+      - README.md
+      - vendor/symphonia-format-isomp4/GRAMWAVE.md
+      - vendor/symphonia-format-isomp4/README.md
   pull_request:
   workflow_call:
     inputs:
@@ -18,7 +25,36 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    if: github.event_name == 'pull_request' && inputs.ref == ''
+    name: Check changed files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs-only: ${{ steps.diff.outputs.docs-only }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: diff
+        # Compare the PR merge commit with its base so required checks can be skipped inside the workflow.
+        shell: bash
+        run: |
+          if git diff --name-only --no-renames -z HEAD^1 HEAD |
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                AGENTS.md | ARCHITECTURE.md | DESIGN.md | README.md | \
+                vendor/symphonia-format-isomp4/GRAMWAVE.md | vendor/symphonia-format-isomp4/README.md) ;;
+                *) exit 1 ;;
+              esac
+            done; then
+            echo 'docs-only=true' >> "$GITHUB_OUTPUT"
+          fi
+
   format:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     name: Format
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -31,6 +67,8 @@ jobs:
       - run: cargo +stable fmt --all --check
 
   release-packaging:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     name: Release tooling checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -95,6 +133,8 @@ jobs:
           test "$(git -C available-tap rev-list --count HEAD)" = 3
 
   test:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.docs-only != 'true' }}
     name: Rust (${{ matrix.profile }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
