@@ -1,0 +1,24 @@
+- name: Reuse the published TDLib bottle or build the prepared revision
+  vars:
+    tdlib_bottles: "{{ lookup('ansible.builtin.file', work ~ '/tdlib-bottles') }}"
+  when: linux
+  block:
+    - name: Require an explicit TDLib build decision
+      ansible.builtin.assert:
+        that: tdlib_bottles in ['true', 'false']
+
+    - name: Install the published TDLib bottle
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'install', tdlib] }}"
+      when: tdlib_bottles == 'false'
+
+    - name: Build a missing TDLib bottle
+      ansible.builtin.include_tasks: build-bottle.yml
+      vars:
+        formula: gramwave-tdlib
+      when: tdlib_bottles == 'true'
+
+- name: Build the Gramwave bottle
+  ansible.builtin.include_tasks: build-bottle.yml
+  vars:
+    formula: gramwave

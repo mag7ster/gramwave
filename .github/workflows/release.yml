@@ -253,8 +253,11 @@ jobs:
       - name: Restore the prepared formulae
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
-          mkdir "$WORK/dist"
+          mkdir "$DIST"
           if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
+      - name: Install Ansible on macOS
+        if: runner.os == 'macOS'
+        run: pipx install ansible-core==2.21.5
       - name: Prepare Telegram build credentials
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
@@ -266,27 +269,43 @@ jobs:
           : "${TELEGRAM_CONFIG:?Set TELEGRAM_CONFIG in the release-build environment}"
           umask 077
           printf '%s\n' "$TELEGRAM_CONFIG" > "$RUNNER_TEMP/gramwave-telegram.conf"
-      - name: Build bottles in the pinned Homebrew container
+          if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$RUNNER_TEMP/gramwave-telegram.conf"; fi
+      - name: Start the pinned Linux build environment
+        id: build-container
         if: runner.os == 'Linux'
         run: |
-          docker run --rm -i --platform ${{ matrix.platform }} \
-            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist" \
-            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
-      - name: Build the macOS bottle
-        if: runner.os == 'macOS'
-        run: bash scripts/homebrew-bottle.sh build "$TAG" ${{ matrix.arch }} < "$RUNNER_TEMP/gramwave-telegram.conf"
+          docker run --detach --rm --name gramwave-homebrew --platform ${{ matrix.platform }} \
+            -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_INSTALL_CLEANUP=1 -e HOMEBREW_MAKE_JOBS=4 \
+            -e HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG=/telegram.conf \
+            -v "$WORK:/work:ro" -v "$DIST:/work/dist" -v "$RUNNER_TEMP/gramwave-telegram.conf:/telegram.conf:ro" \
+            "$BREW_IMAGE" sleep infinity
+      - name: Build the release bottles
+        env:
+          BOTTLE_ARCH: ${{ matrix.arch }}
+          BOTTLE_MODE: build
+          HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG: ${{ runner.temp }}/gramwave-telegram.conf
+        run: ansible-playbook -i localhost, packaging/homebrew/bottles.yml
+      - name: Stop the build container
+        if: always() && steps.build-container.outcome == 'success'
+        run: docker rm --force gramwave-homebrew
       - name: Remove Telegram build credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/gramwave-telegram.conf"
-      - name: Verify installation in a fresh container
+      - name: Start a fresh Linux environment for the install test
+        id: verify-container
         if: runner.os == 'Linux'
         run: |
-          docker run --rm --platform ${{ matrix.platform }} \
-            -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$DIST:/dist:ro" \
-            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
-      - name: Verify the installed macOS bottle
-        if: runner.os == 'macOS'
-        run: bash scripts/homebrew-bottle.sh verify "$TAG" ${{ matrix.arch }}
+          docker run --detach --rm --name gramwave-homebrew --platform ${{ matrix.platform }} \
+            -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_INSTALL_CLEANUP=1 -e HOMEBREW_MAKE_JOBS=4 \
+            -v "$WORK:/work:ro" "$BREW_IMAGE" sleep infinity
+      - name: Verify the installed bottles
+        env:
+          BOTTLE_ARCH: ${{ matrix.arch }}
+          BOTTLE_MODE: verify
+        run: ansible-playbook -i localhost, packaging/homebrew/bottles.yml
+      - name: Stop the installation test container
+        if: always() && steps.verify-container.outcome == 'success'
+        run: docker rm --force gramwave-homebrew
       - name: Store verified bottles and metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -426,11 +445,9 @@ jobs:
         shell: bash
         working-directory: ${{ env.WORK }}/dist
         run: sha256sum -- *.tar.gz *.exe | LC_ALL=C sort -k2 > SHA256SUMS
-      - name: Merge Homebrew bottle metadata
-        run: |
-          sudo chown 1000:1000 "$WORK/dist"
-          docker run --rm -v "$PWD:/repo:ro" -v "$WORK:/work:ro" -v "$WORK/dist:/dist" \
-            "$BREW_IMAGE" bash /repo/scripts/homebrew-bottle.sh merge "$TAG"
+      - uses: ./.github/actions/merge-homebrew-bottles
+        with:
+          work: ${{ env.WORK }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: artifact
         with:
