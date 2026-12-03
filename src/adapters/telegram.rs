@@ -38,14 +38,49 @@ impl Drop for Registration {
         self.pending.lock().unwrap().remove(&self.id);
     }
 }
-type Resolutions = Arc<
-    Mutex<
-        HashMap<
-            crate::domain::TrackId,
-            Arc<tokio::sync::OnceCell<gramwave_application::media::MediaTrack>>,
-        >,
-    >,
->;
+const RESOLVED_MEDIA_LIMIT: usize = 256;
+type ResolutionCell =
+    Arc<tokio::sync::OnceCell<(Instant, gramwave_application::media::RuntimeMedia)>>;
+type Resolutions = Arc<Mutex<HashMap<crate::domain::TrackId, ResolutionCell>>>;
+
+struct MediaResolution<'a> {
+    cache: &'a Resolutions,
+    id: crate::domain::TrackId,
+    cell: ResolutionCell,
+}
+
+impl Drop for MediaResolution<'_> {
+    fn drop(&mut self) {
+        let mut cache = self.cache.lock().unwrap();
+        // Waiters share a cell. Invalidation may already have replaced this one.
+        if self.cell.get().is_none() {
+            if Arc::strong_count(&self.cell) == 2
+                && cache
+                    .get(&self.id)
+                    .is_some_and(|cell| Arc::ptr_eq(cell, &self.cell))
+            {
+                cache.remove(&self.id);
+            }
+            return;
+        }
+        while cache.len() > RESOLVED_MEDIA_LIMIT {
+            let oldest = cache
+                .iter()
+                .filter_map(|(id, cell)| {
+                    let active =
+                        Arc::strong_count(cell) > 1 + usize::from(Arc::ptr_eq(cell, &self.cell));
+                    (!active)
+                        .then(|| cell.get().map(|(at, _)| (*id, *at)))
+                        .flatten()
+                })
+                .min_by_key(|(_, at)| *at)
+                .map(|(id, _)| id);
+            let Some(oldest) = oldest else { break };
+            cache.remove(&oldest);
+        }
+    }
+}
+
 pub(crate) type PlaylistHead = Arc<tokio::sync::OnceCell<Value>>;
 type PlaylistHeads = Arc<Mutex<HashMap<(i64, String), (Instant, PlaylistHead)>>>;
 pub(crate) const PLAYLIST_HEAD_AGE: Duration = Duration::from_secs(300);
@@ -813,25 +848,33 @@ impl TelegramGateway for Telegram {
         &'a self,
         id: crate::domain::TrackId,
         cancel: &'a CancellationToken,
-    ) -> GatewayFuture<'a, gramwave_application::media::MediaTrack> {
+    ) -> GatewayFuture<'a, gramwave_application::media::RuntimeMedia> {
         Box::pin(async move {
             let cell = self.resolved.lock().unwrap().entry(id).or_default().clone();
-            cell.get_or_try_init(|| async {
-                let value = self
-                    .call_async(
-                        json!({"@type":"getMessage","chat_id":id.chat,"message_id":id.message}),
-                        cancel,
-                    )
-                    .await?;
-                super::telegram_mapping::track(id.chat, &value)
-                    .filter(|t| t.id() == id && t.file > 0)
-                    .ok_or(AppError::Telegram {
-                        code: 404,
-                        message: crate::tr("This message no longer contains playable audio"),
-                    })
-            })
-            .await
-            .cloned()
+            let resolution = MediaResolution {
+                cache: &self.resolved,
+                id,
+                cell,
+            };
+            resolution
+                .cell
+                .get_or_try_init(|| async {
+                    let value = self
+                        .call_async(
+                            json!({"@type":"getMessage","chat_id":id.chat,"message_id":id.message}),
+                            cancel,
+                        )
+                        .await?;
+                    super::telegram_mapping::track(id.chat, &value)
+                        .filter(|t| t.id() == id && t.file > 0)
+                        .map(|track| (Instant::now(), track.runtime()))
+                        .ok_or(AppError::Telegram {
+                            code: 404,
+                            message: crate::tr("This message no longer contains playable audio"),
+                        })
+                })
+                .await
+                .map(|(_, media)| media.clone())
         })
     }
 

@@ -1061,6 +1061,7 @@ mod tests {
         )));
         assert!(effects.is_empty());
         assert_eq!(core.media_track(track(7)).cached.as_deref(), Some("cached"));
+        assert!(core.library.artwork_path(99).is_none());
         let evicted = core.library_command(LibraryCommand::Source(TelegramUpdate::File(
             crate::telegram::TelegramFile {
                 id: 99,
@@ -1069,7 +1070,7 @@ mod tests {
         )));
         assert!(core.media_track(track(7)).cached.is_none());
         assert!(core.library.artwork_path(99).is_none());
-        assert!(evicted.iter().any(|effect| matches!(effect, Effect::Library(LibraryEffect::ForgetArtwork(path)) if path == "cached")));
+        assert!(evicted.is_empty());
         assert!(
             core.state.playlists[0]
                 .tracks

@@ -804,7 +804,7 @@ impl App {
                         self.keyboard.reveal(ui, rect, nav, i);
                     }
                 }
-                self.note_playlist_view(selected, tracks.clone(), range.clone());
+                self.note_playlist_view(tracks.clone(), range.clone());
                 for i in range {
                     let mut view = self.media_track(tracks[i].metadata());
                     view.playlist_number = tracks[i].playlist_number;
