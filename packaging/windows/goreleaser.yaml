@@ -1,0 +1,21 @@
+version: 2
+project_name: gramwave
+
+builds:
+  - builder: rust
+    command: rustc
+    binary: gramwave-dev
+    targets:
+      - x86_64-pc-windows-msvc
+      - aarch64-pc-windows-msvc
+    env:
+      - RUSTFLAGS=-C target-feature=+crt-static
+    flags:
+      - --release
+      - --locked
+      - --package=gramwave
+      - --bin=gramwave-dev
+      - --no-default-features
+      - --features=audio,webm-emoji,telegram,dx12,release-branding
+      - --
+      - '-Clink-arg={{ .Env.RUNNER_TEMP }}/gramwave.res'
