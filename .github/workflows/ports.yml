@@ -9,6 +9,12 @@ on:
       ref:
         type: string
         required: true
+      windows-only:
+        type: boolean
+        default: false
+    outputs:
+      windows:
+        value: ${{ jobs.targets.outputs.windows }}
 
 concurrency:
   group: ${{ format('gramwave-ports-{0}', github.event.pull_request.number || github.run_id) }}
@@ -23,37 +29,38 @@ env:
   CARGO_PROFILE_TEST_DEBUG: '0'
 
 jobs:
-  native:
+  targets:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.matrix.outputs.native }}
+      windows: ${{ steps.matrix.outputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Select native targets
+        id: matrix
+        env:
+          WINDOWS_ONLY: ${{ inputs.windows-only }}
+        run: |
+          targets=packaging/native-targets.json
+          native=$(jq -ce --arg windows "$WINDOWS_ONLY" 'map(select($windows != "true" or .os == "windows"))' "$targets")
+          windows=$(jq -ce 'map(select(.os == "windows"))' "$targets")
+          echo "native=$native" >> "$GITHUB_OUTPUT"
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: targets
     name: Native (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: linux-arm64
-            runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            features: audio,webm-emoji,telegram,vulkan
-            tdlib-archive: tdlib-1.8.61-linux-aarch64.zip
-            tdlib-sha256: 1c9ef54dd34ca5a4053e22853aad763eda80b4188e5a2b22beaa1fa715efbc0a
-          - name: macos-arm64
-            runner: macos-15
-            target: aarch64-apple-darwin
-            features: audio,webm-emoji,telegram
-            tdlib-archive: tdlib-1.8.61-macos-aarch64.zip
-            tdlib-sha256: 6600d1fbc6ebf7a3df669b9ae84d48265a28f3c7456a2b64cfd0327aceb88620
-          - name: windows-x64
-            runner: windows-2025
-            target: x86_64-pc-windows-msvc
-            arch: x64
-            features: audio,webm-emoji,telegram,dx12
-          - name: windows-arm64
-            runner: windows-11-arm
-            target: aarch64-pc-windows-msvc
-            arch: arm64
-            features: audio,webm-emoji,telegram,dx12
+        include: ${{ fromJSON(needs.targets.outputs.native) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -92,7 +99,6 @@ jobs:
           sparse-checkout: |
             .github/actions/setup-windows-tdlib
             packaging/windows-tdlib
-            scripts
           persist-credentials: false
       - if: runner.os == 'Windows'
         uses: ./.release-tools/.github/actions/setup-windows-tdlib
