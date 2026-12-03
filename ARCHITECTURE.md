@@ -305,9 +305,10 @@ restoration require manual verification before release.
 GitHub Actions runs formatting, Clippy, and workspace tests on branch pushes and
 pull requests. The default-feature job also runs the serial native test suite.
 The native workflow checks Linux ARM64, macOS Apple Silicon, and Windows
-x64 and ARM64, including a real call to the linked TDLib. Release rehearsals
-and tags reuse those checks before packaging. Homebrew jobs share one prepared
-tap snapshot. The Linux jobs build and pour bottles in clean containers. The
+x64 and ARM64, including a real call to the linked TDLib. Full release
+rehearsals and tags reuse those checks before packaging. Homebrew jobs share
+one tap snapshot prepared by `brew bump-formula-pr`. The Linux jobs build and
+pour bottles in clean containers. The
 macOS 15 job reinstalls its bottle to check linkage and the bundled app.
 Homebrew merges the verified bottle metadata before GitHub publishes the
 pre-release. Promotion reuses the saved packages and updates the tap.
@@ -315,10 +316,12 @@ Reuse prebuilt TDLib across Gramwave releases. Linux Homebrew installs the
 architecture's existing TDLib bottle, and macOS uses the pinned prebuilt
 archive. Windows native CI and packaging share a cache of the installed
 static libraries, keyed by runner image, Rust target, and TDLib build inputs
-in `packaging/windows-tdlib` and the setup action. The Windows TDLib cache
+in `packaging/windows-tdlib`. The Windows TDLib cache
 workflow runs on recipe changes on `main` and twice a week to keep the entries
 available to release tags.
-Windows jobs verify each standalone GUI executable's CPU type and DLL
-imports and run it without the build toolchain on PATH. The manual release
+GoReleaser invokes Cargo on each Windows runner using
+`packaging/windows/goreleaser.yaml`. The jobs verify the standalone GUI
+executable's CPU type, icon, and DLL imports and run it without the build
+toolchain on PATH. The manual release
 workflow can rehearse a tag or a full commit SHA before publication. See the [tap's release instructions](https://github.com/mag7ster/homebrew-gramwave#publish-a-release)
 for setup and recovery.

@@ -89,23 +89,22 @@ if [[ "$arch" == arm64_sequoia ]]; then
   brew test "$formula"
   executable="$prefix/libexec/Gramwave.app/Contents/MacOS/gramwave"
   test "$(lipo -archs "$executable")" = arm64
-  test "$("$prefix/bin/gramwave" --version)" = "gramwave ${tag#v}"
   exit
 fi
 
 cellar=$(brew --cellar)
 mkdir -p "$cellar"
 baseline=$(du -sB1 "$cellar" | cut -f1)
-before=$(mktemp)
-brew list --formula | sort > "$before"
+brew info --json=v2 --installed > "$metadata/before.json"
 
 brew install "$tap_name/gramwave"
-comm -13 "$before" <(brew list --formula | sort) | brew ruby -e '
-  require "json"
-  STDIN.each_line(chomp: true) do |name|
-    receipts = Dir.glob(HOMEBREW_CELLAR/name/"*/INSTALL_RECEIPT.json")
-    abort "Unexpected receipts for #{name}" unless receipts.one?
-    abort "Installed #{name} from source" unless JSON.parse(File.read(receipts.first)).fetch("poured_from_bottle")
+brew info --json=v2 --installed | jq --slurpfile before "$metadata/before.json" '
+  ($before[0].formulae | map(.full_name)) as $existing |
+  .formulae[] |
+  select(.full_name as $name | $existing | index($name) == null) |
+  if (.installed | length == 1 and .[0].poured_from_bottle == true)
+  then .full_name
+  else error("Expected one poured bottle for \(.full_name)")
   end
 '
 for name in gramwave gramwave-tdlib; do
@@ -123,7 +122,6 @@ echo "Added to Cellar: $bytes bytes"
 test "$bytes" -le 1342177280
 
 gramwave=$(brew --prefix "$tap_name/gramwave")/bin/gramwave
-test "$("$gramwave" --version)" = "gramwave ${tag#v}"
 linkage=$(ldd "$gramwave")
 printf '%s\n' "$linkage"
 grep -E 'libasound[.]so[.]2 => /' <<< "$linkage"

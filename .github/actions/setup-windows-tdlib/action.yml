@@ -13,33 +13,26 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
       id: tdlib-cache
       with:
         path: ${{ runner.temp }}/gramwave-tdlib
-        key: tdlib-static-${{ inputs.runner-image }}-${{ inputs.target }}-${{ hashFiles('.release-tools/packaging/windows-tdlib/**', '.release-tools/.github/actions/setup-windows-tdlib/action.yml') }}
+        # Keep the existing key for the unchanged build recipe when updating the cache action.
+        key: tdlib-static-${{ inputs.runner-image }}-${{ inputs.target }}-${{
+          hashFiles(
+            '.release-tools/packaging/windows-tdlib/CMakeLists.txt',
+            '.release-tools/packaging/windows-tdlib/CMakePresets.json',
+            '.release-tools/packaging/windows-tdlib/vcpkg.json',
+            '.release-tools/packaging/windows-tdlib/build/action.yml'
+          ) == '8aa7aa1f8dd0fc41d6c567e438c182195620db08fc592fa35477ba404c588e82'
+          && '47047dc8aeae9a6691f1b2dd7a5e01fbaaf65c942050f748372a975b31af2c35'
+          || hashFiles('.release-tools/packaging/windows-tdlib/**') }}
     - if: steps.tdlib-cache.outputs.cache-hit != 'true'
-      name: Check out the pinned vcpkg registry
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      uses: ./.release-tools/packaging/windows-tdlib/build
       with:
-        repository: microsoft/vcpkg
-        ref: 19780d9cdf84d0944cf9a318666703b89ab6629c
-        path: .release-tools/vcpkg
-        persist-credentials: false
+        architecture: ${{ inputs.architecture }}
     - if: steps.tdlib-cache.outputs.cache-hit != 'true'
-      name: Build and install static TDLib
-      working-directory: .release-tools/packaging/windows-tdlib
-      shell: pwsh
-      env:
-        VCPKG_ROOT: ${{ github.workspace }}/.release-tools/vcpkg
-        TDLIB_PRESET: windows-${{ inputs.architecture }}
-      run: |
-        $PSNativeCommandUseErrorActionPreference = $true
-        cmake --preset $env:TDLIB_PRESET
-        cmake --build --preset $env:TDLIB_PRESET
-        cmake --install "$env:RUNNER_TEMP/tdlib-build" --config Release
-    - if: steps.tdlib-cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: ${{ runner.temp }}/gramwave-tdlib
         key: ${{ steps.tdlib-cache.outputs.cache-primary-key }}

@@ -19,9 +19,9 @@ on:
         type: string
         required: false
       target:
-        description: Packages to rehearse
+        description: Release checks to run
         type: choice
-        options: [all, macos, windows]
+        options: [all, homebrew-formula, macos, windows]
         default: all
       promote_run:
         description: Successful pre-release run ID to promote (dispatch on its tag)
@@ -109,7 +109,7 @@ jobs:
           TAP_BASE: ${{ needs.source.outputs.tap }}
           CANDIDATE_COMMIT: ${{ inputs.commit }}
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
-          BUILD_LINUX: ${{ github.event_name == 'push' || inputs.target == 'all' }}
+          BUILD_LINUX: ${{ github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'homebrew-formula' }}
         run: |
           work="$RUNNER_TEMP/homebrew-release"
           mkdir "$work"
@@ -128,7 +128,7 @@ jobs:
           if-no-files-found: error
 
   homebrew:
-    if: github.event_name == 'push' || inputs.target != 'windows'
+    if: github.event_name == 'push' || (inputs.target != 'windows' && inputs.target != 'homebrew-formula')
     name: Homebrew (${{ matrix.arch }})
     needs: [source, prepare-homebrew]
     runs-on: ${{ matrix.runner }}
@@ -221,6 +221,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.source.outputs.commit }}
+          fetch-depth: 0
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component clippy
       - run: rustup target add --toolchain stable ${{ matrix.target }}
@@ -231,6 +232,7 @@ jobs:
           path: .release-tools
           sparse-checkout: |
             .github/actions/setup-windows-tdlib
+            packaging/windows
             packaging/windows-tdlib
             scripts
           persist-credentials: false
@@ -248,21 +250,43 @@ jobs:
         run: |
           cargo +stable clippy --workspace --locked --target ${{ matrix.target }} --all-targets --no-default-features --features audio,webm-emoji,telegram,dx12 -- -D warnings
           cargo +stable test --workspace --locked --target ${{ matrix.target }} --no-default-features --features audio,webm-emoji,telegram,dx12,native-tests -- --test-threads=1
-      - name: Build Windows executable
+      - name: Compile the Windows icon resource
+        shell: pwsh
+        run: llvm-rc /I assets /fo "$env:RUNNER_TEMP/gramwave.res" .release-tools/packaging/windows/gramwave.rc
+      - name: Prepare Telegram build credentials
         shell: pwsh
         env:
           DRY_RUN: ${{ github.event_name != 'push' }}
           TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
-        run: ./.release-tools/scripts/windows-release.ps1 -Target ${{ matrix.target }} -Architecture ${{ matrix.arch }}
+        run: |
+          $config = $env:TELEGRAM_CONFIG
+          if ($env:DRY_RUN -eq 'true') { $config = "1`n" + ('0' * 32) }
+          if (!$config) { throw 'Set TELEGRAM_CONFIG in release-build' }
+          Set-Content -LiteralPath "$env:RUNNER_TEMP/gramwave-telegram.conf" -Value $config -Encoding ascii
+      - name: Build the standalone Windows executable
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        env:
+          GOARCH: ${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
+          RUSTUP_TOOLCHAIN: stable
+          GRAMWAVE_TELEGRAM_CONFIG: ${{ runner.temp }}/gramwave-telegram.conf
+        with:
+          version: v2.20.3
+          args: >-
+            build --snapshot --single-target --clean --config .release-tools/packaging/windows/goreleaser.yaml
+            --output gramwave-windows-${{ matrix.arch }}.exe
+      - name: Remove Telegram build credentials
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath "$env:RUNNER_TEMP/gramwave-telegram.conf" -ErrorAction SilentlyContinue
       - name: Verify Windows executable
         shell: pwsh
         env:
           TAG: ${{ needs.source.outputs.tag }}
-        run: ./.release-tools/scripts/verify-windows-package.ps1 -Architecture ${{ matrix.arch }} -Tag $env:TAG
+        run: ./.release-tools/scripts/verify-windows-package.ps1 -Executable gramwave-windows-${{ matrix.arch }}.exe -Architecture ${{ matrix.arch }} -Tag $env:TAG
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-${{ matrix.arch }}
-          path: ${{ env.WINDOWS_DIST }}/*.exe
+          path: gramwave-windows-${{ matrix.arch }}.exe
           overwrite: true
           if-no-files-found: error
           compression-level: 0

@@ -26,8 +26,7 @@ current hypothesis and test to a fresh session.
 
 Run the regression test and checks for the affected component locally. CI runs
 the full feature matrix on the PR. Build Gramwave through
-Homebrew or run `~/homebrew-gramwave/release.sh` only when the user explicitly
-requests a release.
+Homebrew only when the user explicitly requests a release.
 
 Reuse prebuilt TDLib across CI and releases. Keep its artifacts or cache keys
 specific to the platform, architecture, and TDLib build inputs so Gramwave
