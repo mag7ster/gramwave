@@ -1,5 +1,5 @@
 use super::{
-    TRACK_SCROLL_GUTTER, WorkspacePane, art, change_progress, chat_title_galley,
+    TRACK_SCROLL_GUTTER, WorkspacePane, change_progress, chat_art, chat_title_galley,
     keyboard::{self, ListNavigation, empty_label, focus_outline},
     lifted_row, list_scroll_area, search_field, selection, show_chat_title,
 };
@@ -331,9 +331,9 @@ impl App {
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
-                                art(
+                                chat_art(
                                     ui,
-                                    &p.title,
+                                    p,
                                     ui.is_rect_visible(egui::Rect::from_min_size(
                                         ui.next_widget_position(),
                                         egui::Vec2::splat(ART_SIZE),

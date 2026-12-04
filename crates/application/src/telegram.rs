@@ -75,6 +75,7 @@ pub enum TelegramUpdate {
     ChatTitle(i64, String),
     ChatArtwork(i64, crate::media::RuntimeArtwork),
     ChatEmojiStatus(i64, Option<crate::model::EmojiStatus>),
+    ChatAccentColor(i64, u32),
     Message {
         id: TrackId,
         track: Option<MediaTrack>,

@@ -92,6 +92,8 @@ pub struct PlaylistHeader {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emoji_status: Option<crate::model::EmojiStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_color_id: Option<u32>,
     #[serde(default, skip_serializing_if = "crate::model::PersonalChat::is_empty")]
     pub personal: crate::model::PersonalChat,
     pub url: String,
@@ -109,6 +111,7 @@ impl From<&Playlist> for PlaylistHeader {
             id: p.id,
             title: p.title.clone(),
             emoji_status: p.emoji_status,
+            accent_color_id: p.accent_color_id,
             personal: p.personal,
             url: p.url.clone(),
             filters: p.filters,

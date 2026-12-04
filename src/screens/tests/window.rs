@@ -1,6 +1,67 @@
 use super::*;
 
 #[test]
+fn chat_avatar_colors_match_telegram_peer_ids_and_accent_colors() {
+    let mut chat = crate::Playlist::default();
+    let tops = [
+        [255, 132, 94],
+        [254, 187, 91],
+        [182, 148, 249],
+        [154, 209, 100],
+        [91, 203, 227],
+        [92, 175, 250],
+        [255, 138, 172],
+    ];
+    for (id, [r, g, b]) in tops.into_iter().enumerate() {
+        chat.id = id as i64;
+        assert_eq!(
+            chat_avatar_colors(&chat)[0],
+            egui::Color32::from_rgb(r, g, b)
+        );
+    }
+
+    let orange = [
+        egui::Color32::from_rgb(254, 187, 91),
+        egui::Color32::from_rgb(246, 129, 54),
+    ];
+    for id in [8, -8, -1_000_000_000_008] {
+        chat.id = id;
+        assert_eq!(chat_avatar_colors(&chat), orange);
+    }
+    chat.accent_color_id = Some(65);
+    assert_eq!(chat_avatar_colors(&chat), orange);
+    chat.accent_color_id = Some(10);
+    assert_eq!(
+        chat_avatar_colors(&chat)[0],
+        egui::Color32::from_rgb(154, 209, 100)
+    );
+    chat.personal.saved_messages = true;
+    assert_eq!(
+        chat_avatar_colors(&chat)[0],
+        egui::Color32::from_rgb(92, 175, 250)
+    );
+}
+
+#[test]
+fn library_and_playlist_heading_share_the_chat_gradient() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1240., 800.);
+    h.settle();
+    let colors = chat_avatar_colors(&h.app.state.view().playlists[0]);
+    let id = egui::Id::new(("chat-avatar-gradient", colors));
+    let texture = h
+        .ctx
+        .data(|data| data.get_temp::<egui::TextureHandle>(id))
+        .unwrap();
+    let frame = h.frame(vec![]);
+    let covers = frame.shapes.iter().filter(|painted| {
+        matches!(&painted.shape, egui::Shape::Rect(rect)
+            if rect.brush.as_ref().is_some_and(|brush| brush.fill_texture_id == texture.id()))
+    });
+    assert_eq!(covers.count(), 2);
+}
+
+#[test]
 fn window_header_keeps_the_app_name_visible_after_a_long_track_title() {
     let ctx = egui::Context::default();
     egui_extras::install_image_loaders(&ctx);

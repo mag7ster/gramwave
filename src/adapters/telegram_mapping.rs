@@ -55,6 +55,10 @@ pub(super) fn telegram_int64(value: &serde_json::Value) -> Option<i64> {
         .or_else(|| value.as_i64())
 }
 
+pub(super) fn accent_color_id(chat: &serde_json::Value) -> Option<u32> {
+    u32::try_from(chat["accent_color_id"].as_i64()?).ok()
+}
+
 pub(super) fn emoji_status(value: &serde_json::Value) -> Option<EmojiStatus> {
     let kind = &value["type"];
     let id = match kind["@type"].as_str() {
@@ -334,6 +338,9 @@ pub(crate) fn update(v: serde_json::Value) -> Option<TelegramUpdate> {
             v["chat_id"].as_i64()?,
             emoji_status(&v["emoji_status"]),
         ),
+        "updateChatAccentColors" => {
+            TelegramUpdate::ChatAccentColor(v["chat_id"].as_i64()?, accent_color_id(&v)?)
+        }
         "updateNewMessage" => {
             let m = &v["message"];
             let chat = m["chat_id"].as_i64()?;
