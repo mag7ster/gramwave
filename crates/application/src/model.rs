@@ -56,6 +56,8 @@ pub struct Playlist {
     pub id: i64,
     pub title: String,
     pub emoji_status: Option<EmojiStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent_color_id: Option<u32>,
     pub personal: PersonalChat,
     pub url: String,
     pub tracks: Vec<Track>,

@@ -1,6 +1,6 @@
 use super::scroll_anchor::ScrollAnchor;
 use super::{
-    TRACK_ARTWORK_SIZE, TRACK_ROW_PADDING, TRACK_SCROLL_GUTTER, WorkspacePane, art,
+    TRACK_ARTWORK_SIZE, TRACK_ROW_PADDING, TRACK_SCROLL_GUTTER, WorkspacePane, art, chat_art,
     chat_title_galley, clock, clock_width, full_menu_button, horizontal_slot,
     keyboard::{self, ListNavigation, MenuItems, empty_label, focus_outline},
     layout_fraction, list_scroll_area, paint_current_track_marker, search_field, selection,
@@ -198,11 +198,10 @@ impl App {
     }
 
     fn playlist_heading(
-        &mut self,
+        &self,
         ui: &mut egui::Ui,
-        title: &str,
+        chat: &crate::Playlist,
         artwork: Option<egui::load::SizedTexture>,
-        emoji: Option<gramwave_application::model::EmojiStatus>,
         full: f32,
         visible: f32,
     ) {
@@ -223,8 +222,8 @@ impl App {
         let text_width = (width - text_x - padding).max(0.);
         let galley = chat_title_galley(
             ui,
-            title,
-            emoji.is_some(),
+            &chat.title,
+            chat.emoji_status.is_some(),
             font_size,
             if full > 0. { 2 } else { 1 },
             text_width,
@@ -261,7 +260,7 @@ impl App {
         );
         cover.set_clip_rect(clip);
         cover.multiply_opacity(visible);
-        art(&mut cover, title, artwork, cover_size);
+        chat_art(&mut cover, chat, artwork, cover_size);
         let text_origin = egui::pos2(rect.left() + text_x, mid_y - (title_height + eyebrow) / 2.);
         if full > 0. {
             ui.painter().with_clip_rect(clip).text(
@@ -288,7 +287,7 @@ impl App {
         let end = show_chat_title(&mut text, galley);
         self.chat_emoji(
             &mut label,
-            emoji,
+            chat.emoji_status,
             24.,
             Some(end + egui::vec2(ui.spacing().item_spacing.x, 0.)),
         );
@@ -339,7 +338,6 @@ impl App {
             .any(|track| p.filters[usize::from(track.kind)]);
 
         let can_shuffle = can_play || p.has_more() && self.state.library().connected();
-        let emoji_status = p.emoji_status;
         let before_filters = p.filters;
         let has_saved = self
             .state
@@ -358,14 +356,7 @@ impl App {
         let full_heading = layout_fraction(ui, "playlist-heading-full", !compact);
         let show_heading = layout_fraction(ui, "playlist-heading-visible", !dense);
         if show_heading > 0. {
-            self.playlist_heading(
-                ui,
-                &title,
-                artwork,
-                emoji_status,
-                full_heading,
-                show_heading,
-            );
+            self.playlist_heading(ui, p, artwork, full_heading, show_heading);
         }
         if full_heading > 0. && !dense {
             let gap = 18. * full_heading;

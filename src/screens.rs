@@ -955,6 +955,11 @@ fn cover(ui: &mut egui::Ui, title: &str, size: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     let color = egui::Color32::from_rgb(35 + seed % 65, 55 + seed % 85, 65 + seed % 100);
     ui.painter().rect_filled(rect, 6., color);
+    cover_letter(ui, rect, title);
+}
+
+fn cover_letter(ui: &egui::Ui, rect: egui::Rect, title: &str) {
+    let size = rect.width();
     ui.painter().circle_stroke(
         rect.center(),
         size * 0.30,
@@ -972,6 +977,73 @@ fn cover(ui: &mut egui::Ui, title: &str, size: f32) {
         egui::FontId::proportional(size * 0.4),
         egui::Color32::WHITE,
     );
+}
+
+fn chat_avatar_colors(chat: &crate::Playlist) -> [egui::Color32; 2] {
+    // Telegram Desktop's userpic gradients, in accent color index order.
+    let (top, bottom) = if chat.personal.saved_messages {
+        (0x5caffa, 0x408acf)
+    } else {
+        let index = chat.accent_color_id.map_or_else(
+            || {
+                let bare_id = match chat.id {
+                    ..=-1_000_000_000_001 => (-1_000_000_000_000 - chat.id) as u64,
+                    _ => chat.id.unsigned_abs(),
+                };
+                (bare_id % 7) as usize
+            },
+            |id| (id % 64 % 7) as usize,
+        );
+        [
+            (0xff845e, 0xd45246),
+            (0xfebb5b, 0xf68136),
+            (0xb694f9, 0x6c61df),
+            (0x9ad164, 0x46ba43),
+            (0x5bcbe3, 0x359ad4),
+            (0x5caffa, 0x408acf),
+            (0xff8aac, 0xd95574),
+        ][index]
+    };
+    [top, bottom].map(|rgb: u32| {
+        let [_, r, g, b] = rgb.to_be_bytes();
+        egui::Color32::from_rgb(r, g, b)
+    })
+}
+
+fn chat_art(
+    ui: &mut egui::Ui,
+    chat: &crate::Playlist,
+    texture: Option<egui::load::SizedTexture>,
+    size: f32,
+) {
+    if texture.is_some() {
+        art(ui, &chat.title, texture, size);
+        return;
+    }
+
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(size), egui::Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let colors = chat_avatar_colors(chat);
+    let id = egui::Id::new(("chat-avatar-gradient", colors));
+    let cached = ui.data(|data| data.get_temp::<egui::TextureHandle>(id));
+    let gradient = cached.unwrap_or_else(|| {
+        let texture = ui.ctx().load_texture(
+            "chat avatar gradient",
+            egui::ColorImage::new([1, 2], colors.to_vec()),
+            egui::TextureOptions::LINEAR,
+        );
+        ui.data_mut(|data| data.insert_temp(id, texture.clone()));
+        texture
+    });
+    // Sample between the two texel centers so the gradient spans the whole avatar.
+    let uv = egui::Rect::from_min_max(egui::pos2(0., 0.25), egui::pos2(1., 0.75));
+    ui.painter().add(
+        egui::epaint::RectShape::filled(rect, 6., egui::Color32::WHITE)
+            .with_texture(gradient.id(), uv),
+    );
+    cover_letter(ui, rect, &chat.title);
 }
 
 pub(crate) const TRACK_ARTWORK_SIZE: f32 = 44.;

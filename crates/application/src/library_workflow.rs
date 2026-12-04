@@ -242,6 +242,13 @@ impl AppCore {
                         self.handle(CoreCommand::MergeChat(playlist));
                     }
                 }
+                TelegramUpdate::ChatAccentColor(chat, accent_color_id) => {
+                    if let Some(playlist) = self.state.playlists.iter().find(|p| p.id == chat) {
+                        let mut playlist = playlist.clone();
+                        playlist.accent_color_id = Some(accent_color_id);
+                        self.handle(CoreCommand::MergeChat(playlist));
+                    }
+                }
                 TelegramUpdate::Message { id, track } => {
                     self.offline_source_changed(id);
                     if let Some(track) = track {

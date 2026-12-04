@@ -58,6 +58,7 @@ impl LibraryCore {
                 if let Some(old) = state.playlists.iter_mut().find(|p| p.id == chat) {
                     old.title = playlist.title;
                     old.emoji_status = playlist.emoji_status;
+                    old.accent_color_id = playlist.accent_color_id.or(old.accent_color_id);
                 } else {
                     state.playlists.push(playlist);
                 }

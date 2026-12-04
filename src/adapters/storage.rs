@@ -640,6 +640,59 @@ mod tests {
     use gramwave_application::{model::Track, offline::OfflineData};
 
     #[test]
+    fn chat_accent_color_survives_restart_and_accepts_a_live_reset() {
+        use gramwave_application::{AppCore, library::LibraryCommand, workflow::Effect};
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite");
+        let (mut store, state) = Store::open(&path).unwrap();
+        let mut core = AppCore::new(state);
+        let apply = |store: &mut Store, core: &mut AppCore, json| {
+            let update = crate::adapters::telegram_mapping::update(json).unwrap();
+            for effect in core.library_command(LibraryCommand::Source(update)) {
+                if let Effect::Persist(changes) = effect {
+                    store.apply(*changes).unwrap();
+                }
+            }
+        };
+        apply(
+            &mut store,
+            &mut core,
+            json!({"@type":"updateNewChat","chat":{"id":8,"title":"Chat"}}),
+        );
+        store.shutdown().unwrap();
+
+        let (mut store, state) = Store::open(&path).unwrap();
+        assert_eq!(state.playlists[0].accent_color_id, None);
+        let mut core = AppCore::new(state);
+        apply(
+            &mut store,
+            &mut core,
+            json!({"@type":"updateNewChat","chat":{"id":8,"title":"Chat","accent_color_id":10}}),
+        );
+        apply(
+            &mut store,
+            &mut core,
+            json!({"@type":"updateNewChat","chat":{"id":8,"title":"Renamed chat"}}),
+        );
+        store.shutdown().unwrap();
+
+        let (mut store, state) = Store::open(&path).unwrap();
+        assert_eq!(state.playlists[0].accent_color_id, Some(10));
+        let mut core = AppCore::new(state);
+        apply(
+            &mut store,
+            &mut core,
+            json!({"@type":"updateChatAccentColors","chat_id":8,"accent_color_id":1}),
+        );
+        store.shutdown().unwrap();
+
+        let (_, state) = Store::open(&path).unwrap();
+        assert_eq!(state.playlists[0].accent_color_id, Some(1));
+    }
+
+    #[test]
     fn startup_snapshot_is_transferred_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("library.sqlite");
