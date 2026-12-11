@@ -20,6 +20,37 @@ fn disconnected_auth_screen_uses_build_configuration() {
     assert!(menu_text(&mut h, "API hash").is_empty());
 }
 
+#[test]
+fn connection_settings_can_be_opened_before_a_qr_code_exists() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(320., 460.);
+    h.app.options.preview_auth = Some("disconnected".into());
+    h.settle();
+    let header = menu_text(&mut h, "Connection settings")[0];
+    h.click(header);
+    h.settle();
+    assert!(!menu_text(&mut h, "Use system proxy settings").is_empty());
+    assert!(!menu_text(&mut h, "Manual proxy").is_empty());
+}
+
+#[test]
+fn qr_updates_from_a_connection_being_replaced_are_ignored() {
+    use gramwave_application::telegram::{AuthorizationState, TelegramUpdate};
+    let mut h = Harness::new();
+    let (send, receive) = std::sync::mpsc::channel();
+    h.app.updates = Some(receive);
+    h.app.reconnect_for_proxy = true;
+    send.send(TelegramUpdate::Authorization(
+        AuthorizationState::Confirmation("tg://login?token=STALE".into()),
+    ))
+    .unwrap();
+    h.app.process(&h.ctx);
+    assert!(!matches!(
+        h.app.state.auth().state(),
+        AuthorizationState::Confirmation(_)
+    ));
+}
+
 struct Harness {
     app: App,
     ctx: egui::Context,

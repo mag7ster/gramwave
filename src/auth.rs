@@ -1,3 +1,4 @@
+mod connection;
 use crate::{App, design, tr};
 use eframe::egui;
 use gramwave_application::telegram::{AuthRequest, AuthorizationState};
@@ -73,6 +74,7 @@ impl App {
     pub(crate) fn auth_ui(&mut self, ui: &mut egui::Ui) {
         let current = match self.options.preview_auth.as_deref() {
             Some("qr") => Phase::Qr,
+            Some("connection") => Phase::Starting,
             Some("phone") => Phase::Phone,
             Some("code") | Some("error") | Some("email-code") => Phase::Code,
             Some("password") => Phase::Password,
@@ -80,6 +82,10 @@ impl App {
             _ if self.state.auth().switching_to_phone() => Phase::Starting,
             _ => phase(self.tg.is_some(), self.state.auth().state()),
         };
+
+        if cfg!(feature = "telegram") || self.demo {
+            self.connection_settings_ui(ui);
+        }
 
         let step = format!("{current:?}");
         let changed = step != self.last_auth_step;

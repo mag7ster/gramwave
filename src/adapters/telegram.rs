@@ -105,6 +105,8 @@ pub struct Telegram {
     artwork_cache: Arc<tokio::sync::RwLock<()>>,
     resolved: Resolutions,
     playlist_heads: PlaylistHeads,
+    #[cfg(feature = "telegram")]
+    system_proxy: Arc<Mutex<Option<super::telegram_connection::system::SystemProxy>>>,
     pub connection: u64,
 }
 impl Telegram {
@@ -125,6 +127,8 @@ impl Telegram {
         let download_updates = downloads.clone();
         let stopping = Arc::new(AtomicBool::new(false));
         let stop = stopping.clone();
+        let system_proxy = Arc::new(Mutex::new(None));
+        let active_proxy = system_proxy.clone();
         let worker = std::thread::spawn(move || {
             let id = unsafe {
                 td_execute(
@@ -241,6 +245,7 @@ impl Telegram {
                 }
             }
             registry.lock().unwrap().clear();
+            active_proxy.lock().unwrap().take();
         });
         Ok((
             Self {
@@ -254,6 +259,7 @@ impl Telegram {
                 artwork_cache: Default::default(),
                 resolved,
                 playlist_heads: Default::default(),
+                system_proxy,
                 connection,
             },
             out,
@@ -265,6 +271,103 @@ impl Telegram {
     ) -> Result<(Self, mpsc::Receiver<TelegramUpdate>), String> {
         Err("Build with the default telegram feature to connect".into())
     }
+    pub(crate) fn close_connection(&self) {
+        self.request(json!({"@type": "close"}));
+    }
+
+    pub(crate) async fn initialize_connection(
+        &self,
+        parameters: AuthRequest,
+        settings: &super::telegram_connection::ConnectionSettings,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        // TDLib queues this pre-auth request until it initializes ConnectionCreator.
+        self.request(json!({"@type": "setNetworkType", "type": {"@type": "networkTypeNone"}}));
+        self.authenticate(parameters, cancel).await?;
+        self.apply_connection(settings, cancel).await?;
+        self.call_async(
+            json!({"@type": "setNetworkType", "type": {"@type": "networkTypeOther"}}),
+            cancel,
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn apply_connection(
+        &self,
+        settings: &super::telegram_connection::ConnectionSettings,
+        cancel: &CancellationToken,
+    ) -> Result<(), AppError> {
+        #[cfg(not(feature = "telegram"))]
+        {
+            let _ = (settings, cancel);
+            Err(AppError::Unavailable("Telegram"))
+        }
+        #[cfg(feature = "telegram")]
+        {
+            use super::telegram_connection::{Mode, system};
+            settings.validate().map_err(AppError::Protocol)?;
+            let previous = self
+                .call_async(json!({"@type": "getProxies"}), cancel)
+                .await?;
+            let (bridge, proxy) = match settings.mode {
+                Mode::Direct => (None, None),
+                Mode::Manual => (None, Some(settings.manual_proxy())),
+                Mode::System => {
+                    let (bridge, proxy) = system::SystemProxy::start()
+                        .await
+                        .map_err(|_| AppError::Unavailable("System proxy listener"))?;
+                    (Some(bridge), Some(proxy))
+                }
+            };
+            let request = match proxy {
+                Some(proxy) => json!({"@type": "addProxy", "proxy": proxy, "enable": true}),
+                None => json!({"@type": "disableProxy"}),
+            };
+            let active = self.call_async(request, cancel).await.map_err(|_| {
+                AppError::Protocol(crate::tr("Telegram could not apply the proxy settings."))
+            })?;
+            *self.system_proxy.lock().unwrap() = bridge;
+            if let Some(proxies) = previous["proxies"].as_array() {
+                for entry in proxies {
+                    if entry["proxy"]["server"] == "127.0.0.1"
+                        && entry["proxy"]["type"]["username"] == system::USERNAME
+                        && entry["id"] != active["id"]
+                    {
+                        let _ = self
+                            .call_async(
+                                json!({"@type": "removeProxy", "proxy_id": entry["id"]}),
+                                cancel,
+                            )
+                            .await;
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+
+    pub(crate) fn system_proxy_error(&self) -> Option<String> {
+        #[cfg(feature = "telegram")]
+        if let Some(failure) = self
+            .system_proxy
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|proxy| proxy.failure())
+        {
+            return Some(match failure {
+                super::telegram_connection::system::Failure::Resolve => {
+                    crate::tr("Could not read the system proxy route for Telegram.")
+                }
+                super::telegram_connection::system::Failure::Connect => {
+                    crate::tr("Could not reach Telegram using the configured system routes.")
+                }
+            });
+        }
+        None
+    }
+
     fn request(&self, v: Value) {
         if privacy_safe(&v) && !self.stopping.load(Ordering::Acquire) {
             let _ = self.send.send(v);
@@ -753,6 +856,10 @@ fn privacy_safe(v: &Value) -> bool {
             | "logOut"
             | "setLogVerbosityLevel"
             | "setTdlibParameters"
+            | "getProxies"
+            | "addProxy"
+            | "disableProxy"
+            | "removeProxy"
             | "requestQrCodeAuthentication"
             | "checkAuthenticationCode"
             | "checkAuthenticationPassword"
@@ -760,7 +867,12 @@ fn privacy_safe(v: &Value) -> bool {
             | "setAuthenticationEmailAddress"
             | "setAuthenticationPhoneNumber"
             | "resendAuthenticationCode"
-    ) || (method == "setOption" && matches!(v["name"].as_str(), Some("use_storage_optimizer")))
+    ) || (method == "setNetworkType"
+        && matches!(
+            v["type"]["@type"].as_str(),
+            Some("networkTypeNone" | "networkTypeOther")
+        ))
+        || (method == "setOption" && matches!(v["name"].as_str(), Some("use_storage_optimizer")))
         || (method == "setOption" && v["name"] == "online" && v["value"]["value"] == false)
 }
 
@@ -794,6 +906,8 @@ impl Telegram {
             artwork_cache: Default::default(),
             resolved: Default::default(),
             playlist_heads: Default::default(),
+            #[cfg(feature = "telegram")]
+            system_proxy: Default::default(),
         }
     }
 
