@@ -12,6 +12,12 @@ mod artwork;
 pub(crate) mod covers;
 pub(crate) enum Event {
     Noop,
+    ConnectionInitialized {
+        connection: u64,
+        request: application::tasks::RequestId,
+        result: Result<(), gramwave_application::AppError>,
+    },
+    ConnectionApplied(u64, Result<(), gramwave_application::AppError>),
     NextPlaybackPrepared(
         application::tasks::RequestId,
         Option<application::ports::QueuedPlayback>,
@@ -153,6 +159,13 @@ pub(crate) struct DesktopApp {
     pub(crate) show_requested: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub(crate) last_auth_step: String,
     pub(crate) auth_error: String,
+    pub(crate) connection_settings: crate::adapters::telegram_connection::ConnectionSettings,
+    pub(crate) connection_draft: crate::adapters::telegram_connection::ConnectionSettings,
+    pub(crate) connection_error: Option<String>,
+    pub(crate) connection_applying: bool,
+    pub(crate) reconnect_for_proxy: bool,
+    connection_initializing: bool,
+    deferred_authorization: Option<gramwave_application::telegram::AuthorizationState>,
     pub(crate) resend_at: Option<std::time::Instant>,
     pub(crate) quitting: bool,
     pub(crate) shutdown_finished: bool,
@@ -200,6 +213,14 @@ impl DesktopApp {
         );
         let opened_chat = state.view().startup_chat();
         let (tx, rx) = mpsc::channel();
+        let (connection_settings, connection_error) = if demo {
+            (Default::default(), None)
+        } else {
+            match crate::adapters::telegram_connection::ConnectionSettings::load(&root) {
+                Ok(settings) => (settings, None),
+                Err(error) => (Default::default(), Some(error)),
+            }
+        };
         Self {
             progress: std::sync::Arc::new(crate::adapters::offline::Progress::new(wake.clone())),
             wake,
@@ -276,6 +297,13 @@ impl DesktopApp {
             tray_focus: None,
             show_requested: Default::default(),
             last_auth_step: String::new(),
+            connection_draft: connection_settings.clone(),
+            connection_settings,
+            connection_error,
+            connection_applying: false,
+            reconnect_for_proxy: false,
+            connection_initializing: false,
+            deferred_authorization: None,
             auth_error: if options.preview_auth.as_deref() == Some("error") {
                 tr("That code is incorrect. Please try again.")
             } else {
@@ -329,6 +357,8 @@ impl DesktopApp {
                 self.library_command(gramwave_application::library::LibraryCommand::Connected(
                     connection.telegram.connection,
                 ));
+                self.connection_initializing = true;
+                self.deferred_authorization = None;
                 self.tg = Some(connection.telegram);
                 self.cache = Default::default();
                 self.updates = Some(connection.updates);
@@ -701,13 +731,34 @@ impl DesktopApp {
             }
             match update {
                 TelegramUpdate::Authorization(state) => {
-                    let closed =
-                        state == gramwave_application::telegram::AuthorizationState::Closed;
-                    self.core_event(gramwave_application::workflow::AppEvent::Authorization(
-                        state,
-                    ));
-                    if closed {
+                    use gramwave_application::telegram::AuthorizationState;
+                    if state == AuthorizationState::Closed {
+                        self.connection_initializing = false;
+                        self.connection_applying = false;
+                        self.deferred_authorization = None;
+                        let reconnect = std::mem::take(&mut self.reconnect_for_proxy);
+                        self.core_event(gramwave_application::workflow::AppEvent::Authorization(
+                            state,
+                        ));
+                        if reconnect && self.tg.is_none() {
+                            self.connect();
+                        }
                         break;
+                    }
+                    if self.reconnect_for_proxy {
+                        continue;
+                    }
+                    if self.connection_initializing
+                        && !matches!(
+                            state,
+                            AuthorizationState::Parameters | AuthorizationState::Closing
+                        )
+                    {
+                        self.deferred_authorization = Some(state);
+                    } else {
+                        self.core_event(gramwave_application::workflow::AppEvent::Authorization(
+                            state,
+                        ));
                     }
                 }
                 update => self.library_command(
@@ -728,6 +779,32 @@ impl DesktopApp {
             received += 1;
             match e {
                 Event::Noop => {}
+                Event::ConnectionInitialized {
+                    connection: id,
+                    request,
+                    result,
+                } if connection == Some(id) && !self.reconnect_for_proxy => {
+                    let ready = result.is_ok();
+                    self.core_event(gramwave_application::workflow::AppEvent::Authenticated {
+                        request,
+                        result,
+                    });
+                    if ready {
+                        self.connection_initializing = false;
+                        if let Some(state) = self.deferred_authorization.take() {
+                            self.core_event(
+                                gramwave_application::workflow::AppEvent::Authorization(state),
+                            );
+                        }
+                    }
+                }
+                Event::ConnectionApplied(id, result) if connection == Some(id) => {
+                    self.connection_applying = false;
+                    if let Err(error) = result {
+                        self.connection_error = Some(error.to_string());
+                    }
+                }
+                Event::ConnectionInitialized { .. } | Event::ConnectionApplied(..) => {}
                 Event::NextPlaybackPrepared(request, next) => {
                     self.next_playback_prepared(request, next)
                 }

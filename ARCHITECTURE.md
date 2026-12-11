@@ -108,7 +108,13 @@ SQLite, TDLib receiving and audio output have dedicated owner threads. Telegram'
 transport uses oneshot responses, a 60-second RPC deadline and short receive
 intervals. Dropping or cancelling a future removes its registry entry immediately;
 late replies are discarded. Gateway requests/updates and auth operations are typed.
-JSON and the C API stay in adapters. The download-tdlib feature uses tdlib-rs
+JSON and the C API stay in adapters. Before releasing authorization updates
+to the application, the desktop applies the saved connection mode and enables
+TDLib networking. System mode uses an authenticated loopback SOCKS5 listener
+owned by the Telegram connection. It resolves the OS proxy route for each
+destination and relays TCP through that route. Connection preferences live in
+a separate per-user file so that changes survive closing or resetting TDLib.
+The download-tdlib feature uses tdlib-rs
 1.4.0 in the build script to fetch TDLib. A closed allowlist preserves
 read-only behavior and online=false.
 

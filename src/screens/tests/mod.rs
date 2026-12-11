@@ -20,6 +20,56 @@ fn disconnected_auth_screen_uses_build_configuration() {
     assert!(menu_text(&mut h, "API hash").is_empty());
 }
 
+#[test]
+fn connection_settings_can_be_opened_before_a_qr_code_exists() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(320., 460.);
+    h.app.options.preview_auth = Some("disconnected".into());
+    h.settle();
+    assert!(menu_text(&mut h, "✓ Use system proxy settings").is_empty());
+    let header = menu_text(&mut h, "Connection settings")[0];
+    h.click(header);
+    h.settle();
+    assert!(!menu_text(&mut h, "✓ Use system proxy settings").is_empty());
+    assert!(!menu_text(&mut h, "Manual proxy").is_empty());
+    h.click(header);
+    h.settle();
+    assert!(menu_text(&mut h, "✓ Use system proxy settings").is_empty());
+}
+
+#[test]
+fn player_settings_show_connection_modes_without_expanding_a_header() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(850., 720.);
+    h.app.settings_open = true;
+    h.settle();
+    assert!(!menu_text(&mut h, "Connection settings").is_empty());
+    let system = menu_text(&mut h, "✓ Use system proxy settings")[0];
+    let direct = menu_text(&mut h, "No proxy")[0];
+    let manual = menu_text(&mut h, "Manual proxy")[0];
+    assert!(system.y < direct.y && direct.y < manual.y);
+    h.click(egui::pos2(manual.x + 180., manual.y));
+    assert!(h.app.connection_draft.mode == crate::adapters::telegram_connection::Mode::Manual);
+}
+
+#[test]
+fn qr_updates_from_a_connection_being_replaced_are_ignored() {
+    use gramwave_application::telegram::{AuthorizationState, TelegramUpdate};
+    let mut h = Harness::new();
+    let (send, receive) = std::sync::mpsc::channel();
+    h.app.updates = Some(receive);
+    h.app.reconnect_for_proxy = true;
+    send.send(TelegramUpdate::Authorization(
+        AuthorizationState::Confirmation("tg://login?token=STALE".into()),
+    ))
+    .unwrap();
+    h.app.process(&h.ctx);
+    assert!(!matches!(
+        h.app.state.auth().state(),
+        AuthorizationState::Confirmation(_)
+    ));
+}
+
 struct Harness {
     app: App,
     ctx: egui::Context,

@@ -907,3 +907,88 @@ msgstr[1] ""
 #, rust-format
 msgid "{days} days"
 msgstr ""
+
+#: src/auth/connection.rs:44
+msgid "Apply"
+msgstr ""
+
+#: src/auth/connection.rs:43
+msgid "Applying connection settings…"
+msgstr ""
+
+#: src/auth/connection.rs:11
+msgid "Connection settings"
+msgstr ""
+
+#: src/adapters/telegram.rs:362
+msgid "Could not reach Telegram using the configured system routes."
+msgstr ""
+
+#: src/adapters/telegram.rs:359
+msgid "Could not read the system proxy route for Telegram."
+msgstr ""
+
+#: src/adapters/telegram_connection.rs:67
+msgid "Enter a proxy port from 1 to 65535."
+msgstr ""
+
+#: src/adapters/telegram_connection.rs:75
+msgid "Enter a valid hexadecimal MTProto secret."
+msgstr ""
+
+#: src/adapters/telegram_connection.rs:64
+msgid "Enter a valid proxy server address."
+msgstr ""
+
+#: src/auth/connection.rs:35
+msgid "MTProto secret"
+msgstr ""
+
+#: src/auth/connection.rs:22
+msgid "Manual proxy"
+msgstr ""
+
+#: src/auth/connection.rs:21
+msgid "No proxy"
+msgstr ""
+
+#: src/auth/connection.rs:38
+msgid "Proxy password"
+msgstr ""
+
+#: src/auth/connection.rs:33
+msgid "Proxy port"
+msgstr ""
+
+#: src/auth/connection.rs:32
+msgid "Proxy server"
+msgstr ""
+
+#: src/auth/connection.rs:24
+msgid "Proxy type"
+msgstr ""
+
+#: src/auth/connection.rs:37
+msgid "Proxy username"
+msgstr ""
+
+#: src/adapters/telegram_connection.rs:41
+#: src/adapters/telegram_connection.rs:43
+msgid "Telegram connection settings could not be read."
+msgstr ""
+
+#: src/adapters/telegram_connection.rs:56
+msgid "Telegram connection settings could not be saved."
+msgstr ""
+
+#: src/adapters/telegram.rs:326
+msgid "Telegram could not apply the proxy settings."
+msgstr ""
+
+#: src/application/effects.rs:260
+msgid "Timed out requesting the Telegram sign-in QR code."
+msgstr ""
+
+#: src/auth/connection.rs:19
+msgid "Use system proxy settings"
+msgstr ""

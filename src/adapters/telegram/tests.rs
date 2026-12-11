@@ -287,3 +287,39 @@ fn message_resolution_keeps_recent_media_and_releases_old_or_failed_entries() {
     assert!(!cache.contains_key(&id(1)));
     assert!(cache.contains_key(&id(RESOLVED_MEDIA_LIMIT as i64 + 1)));
 }
+
+#[cfg(feature = "telegram")]
+#[tokio::test]
+async fn connection_route_is_applied_before_network_is_enabled() {
+    use crate::adapters::telegram_connection::{ConnectionSettings, Mode};
+    use gramwave_application::telegram::TelegramParameters;
+
+    let (observed, requests) = mpsc::channel();
+    let tg = Telegram::mock_rpc(move |request| {
+        let _ = observed.send(request);
+        json!({"@type": "ok"})
+    });
+    let settings = ConnectionSettings {
+        mode: Mode::Direct,
+        ..Default::default()
+    };
+    tg.initialize_connection(
+        AuthRequest::Parameters(TelegramParameters {
+            api_id: 1,
+            api_hash: "0".repeat(32),
+            database: "db".into(),
+            files: "files".into(),
+        }),
+        &settings,
+        &CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let requests: Vec<_> = requests.try_iter().collect();
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[0]["type"]["@type"], "networkTypeNone");
+    assert_eq!(requests[1]["@type"], "setTdlibParameters");
+    assert_eq!(requests[2]["@type"], "getProxies");
+    assert_eq!(requests[3]["@type"], "disableProxy");
+    assert_eq!(requests[4]["type"]["@type"], "networkTypeOther");
+}

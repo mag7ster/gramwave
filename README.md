@@ -42,7 +42,9 @@ executables are unsigned.
 ## Connect Telegram
 
 Scan the QR code from **Settings → Devices → Link Desktop Device** in Telegram
-on your phone, or sign in with your phone number.
+on your phone, or sign in with your phone number. Gramwave uses your system
+proxy settings by default. Change the mode in **Connection settings** on the
+sign-in screen or under **Settings** after signing in.
 
 Closing the window keeps playback running when a system tray is available.
 Choose **Quit** in the tray menu or press **Ctrl+Shift+Q** to exit completely.

@@ -19,7 +19,7 @@ native-tests = ["audio", "webm-emoji"]
 release-branding = []
 audio = ["dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:rodio", "dep:rtrb", "dep:rubato", "dep:symphonia", "dep:symphonia-adapter-libopus"]
 webm-emoji = ["dep:rusty_vp9", "dep:webm-iterable"]
-telegram = []
+telegram = ["dep:proxyres", "dep:fast-socks5", "dep:base64", "dep:hyper", "dep:hyper-util", "dep:http-body-util", "dep:tokio-native-tls", "dep:percent-encoding"]
 download-tdlib = ["telegram", "dep:tdlib-rs"]
 vulkan = ["eframe/wgpu_no_default_features", "dep:wgpu"]
 dx12 = ["eframe/wgpu_no_default_features", "dep:wgpu"]
@@ -49,6 +49,10 @@ eframe = { version = "0.36.2", default-features = false, features = ["glow", "de
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"
+base64 = { version = "0.22", optional = true }
+percent-encoding = { version = "2", optional = true }
+fast-socks5 = { version = "1", optional = true }
+tokio-native-tls = { version = "0.3", optional = true }
 rusqlite = { version = "0.43.0", features = ["bundled", "backup"] }
 qrcode = { version = "0.14", default-features = false }
 fastframe-now-playing = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4" }
@@ -66,7 +70,11 @@ fastframe-instance = { git = "https://github.com/crmne/fastframe", tag = "v0.15.
 fastframe-icons = { git = "https://github.com/crmne/fastframe", tag = "v0.15.4" }
 egui_extras = { version = "0.36.2", features = ["svg", "image", "file"] }
 
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+proxyres = { version = "1.5.7", optional = true }
+
 [target.'cfg(target_os = "linux")'.dependencies]
+proxyres = { version = "1.5.7", features = ["quickjs", "https"], optional = true }
 libc = "0.2"
 ksni = { version = "0.3.7", features = ["blocking"] }
 raw-window-handle = "0.6"

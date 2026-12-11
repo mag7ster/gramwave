@@ -240,12 +240,26 @@ impl App {
                 } => {
                     let request = operation.key();
                     if let Some(tg) = self.tg.clone() {
+                        use gramwave_application::telegram::AuthRequest;
+                        let settings = self.connection_settings.clone();
+                        let connection = tg.connection;
+                        let initialize = matches!(auth_request, AuthRequest::Parameters(_));
                         self.operation_event(
                             JobClass::Interactive,
                             operation.clone(),
                             async move {
                                 use gramwave_application::telegram::TelegramGateway;
-                                let result = tg.authenticate(auth_request, &operation.cancel).await;
+                                if initialize {
+                                    let result = tg.initialize_connection(auth_request, &settings, &operation.cancel).await;
+                                    return Event::ConnectionInitialized { connection, request, result };
+                                }
+                                let qr = matches!(auth_request, AuthRequest::Qr);
+                                let mut result = tg.authenticate(auth_request, &operation.cancel).await;
+                                if qr && matches!(result, Err(AppError::Timeout(_))) {
+                                    result = Err(AppError::Protocol(tg.system_proxy_error().unwrap_or_else(||
+                                        crate::tr("Timed out requesting the Telegram sign-in QR code.")
+                                    )));
+                                }
                                 Event::Application(AppEvent::Authenticated { request, result })
                             },
                             move |e| {
@@ -293,7 +307,10 @@ impl App {
                             self.code.clear();
                         }
                         Err(e) => {
-                            self.auth_error = crate::auth::friendly_error(&e.to_string());
+                            self.auth_error = match e {
+                                AppError::Protocol(message) => message,
+                                error => crate::auth::friendly_error(&error.to_string()),
+                            };
                             self.last_auth_step.clear();
                         }
                     }
