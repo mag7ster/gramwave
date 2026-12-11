@@ -139,7 +139,9 @@ impl App {
                         });
                         self.startup_settings_ui(ui);
                         if cfg!(feature = "telegram") || self.demo {
-                            self.connection_settings_ui(ui);
+                            design::settings_section(ui, tr("Connection settings"), |ui| {
+                                self.connection_settings_ui(ui);
+                            });
                         }
                         design::settings_section(ui, tr("Playback"), |ui| {
                             ui.label(tr("Shuffle"));

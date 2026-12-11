@@ -26,11 +26,30 @@ fn connection_settings_can_be_opened_before_a_qr_code_exists() {
     h.size = egui::vec2(320., 460.);
     h.app.options.preview_auth = Some("disconnected".into());
     h.settle();
+    assert!(menu_text(&mut h, "✓ Use system proxy settings").is_empty());
     let header = menu_text(&mut h, "Connection settings")[0];
     h.click(header);
     h.settle();
-    assert!(!menu_text(&mut h, "Use system proxy settings").is_empty());
+    assert!(!menu_text(&mut h, "✓ Use system proxy settings").is_empty());
     assert!(!menu_text(&mut h, "Manual proxy").is_empty());
+    h.click(header);
+    h.settle();
+    assert!(menu_text(&mut h, "✓ Use system proxy settings").is_empty());
+}
+
+#[test]
+fn player_settings_show_connection_modes_without_expanding_a_header() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(850., 720.);
+    h.app.settings_open = true;
+    h.settle();
+    assert!(!menu_text(&mut h, "Connection settings").is_empty());
+    let system = menu_text(&mut h, "✓ Use system proxy settings")[0];
+    let direct = menu_text(&mut h, "No proxy")[0];
+    let manual = menu_text(&mut h, "Manual proxy")[0];
+    assert!(system.y < direct.y && direct.y < manual.y);
+    h.click(egui::pos2(manual.x + 180., manual.y));
+    assert!(h.app.connection_draft.mode == crate::adapters::telegram_connection::Mode::Manual);
 }
 
 #[test]

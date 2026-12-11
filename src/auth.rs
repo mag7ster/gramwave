@@ -84,7 +84,7 @@ impl App {
         };
 
         if cfg!(feature = "telegram") || self.demo {
-            self.connection_settings_ui(ui);
+            self.sign_in_connection_ui(ui);
         }
 
         let step = format!("{current:?}");

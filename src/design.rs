@@ -227,6 +227,15 @@ pub fn primary(ui: &mut egui::Ui, label: String) -> egui::Response {
     })
 }
 pub fn settings_section(ui: &mut egui::Ui, title: String, contents: impl FnOnce(&mut egui::Ui)) {
+    settings_card(ui, |ui| {
+        ui.label(egui::RichText::new(title).size(17.).strong());
+        ui.add_space(4.);
+        contents(ui);
+    });
+    ui.add_space(4.);
+}
+
+pub(crate) fn settings_card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
     let p = colors(ui);
     egui::Frame::new()
         .fill(p.raised)
@@ -236,11 +245,8 @@ pub fn settings_section(ui: &mut egui::Ui, title: String, contents: impl FnOnce(
             ui.set_min_width(ui.available_width());
             ui.visuals_mut().widgets.inactive.weak_bg_fill = p.panel;
             ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
-            ui.label(egui::RichText::new(title).size(17.).strong());
-            ui.add_space(4.);
             contents(ui);
         });
-    ui.add_space(4.);
 }
 pub fn choice(ui: &mut egui::Ui, label: String, active: bool) -> bool {
     choice_button(ui, active, |ink| {
