@@ -637,13 +637,6 @@ fn streamed_next_prepares_before_eof_and_survives_late_data() {
                 start_ms: 0,
             })
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(4);
-        let mut playback_events = player.drain();
-        while playback_events.is_empty() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(4));
-            playback_events.extend(player.drain());
-        }
-        assert_eq!(playback_events, [PlaybackEvent::Loaded]);
         let next = QueuedPlayback {
             entry_id: QueueEntryId(2),
             revision: 7,
@@ -674,6 +667,7 @@ fn streamed_next_prepares_before_eof_and_survives_late_data() {
             PlaybackEvent::Advanced(next)
         };
         let deadline = Instant::now() + Duration::from_secs(4);
+        let mut playback_events = Vec::new();
         while Instant::now() < deadline && !playback_events.contains(&expected) {
             output.by_ref().take(256).for_each(drop);
             playback_events.extend(player.drain());
@@ -696,7 +690,12 @@ fn streamed_next_prepares_before_eof_and_survives_late_data() {
             assert!(index < playback_events.len() - 1);
             playback_events.remove(index);
         }
-        assert_eq!(playback_events, vec![PlaybackEvent::Loaded, expected]);
+        // Manual Next can replace the first track before its asynchronous load completes.
+        if manual && playback_events.first() != Some(&PlaybackEvent::Loaded) {
+            assert_eq!(playback_events, [expected]);
+        } else {
+            assert_eq!(playback_events, [PlaybackEvent::Loaded, expected]);
+        }
         assert!(player.snapshot().position < 0.2);
         player.shutdown(Duration::from_secs(1)).unwrap();
     }
