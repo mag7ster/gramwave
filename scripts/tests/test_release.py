@@ -7,78 +7,23 @@ import tempfile
 import unittest
 
 
-class ReleaseAssemblyTests(unittest.TestCase):
-    snapshot = "a" * 40
-
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.work = Path(directory.name)
-        (self.work / "tdlib-bottles").write_text("false\n")
-        for arch in ("x86_64_linux", "arm64_linux", "arm64_sequoia"):
-            source = self.work / "inputs" / f"homebrew-{arch}"
-            source.mkdir(parents=True)
-            filename = f"gramwave-1.0.0.{arch}.bottle.tar.gz"
-            bottle = source / filename
-            bottle.write_bytes(arch.encode())
-            recipe = {"mag7ster/gramwave/gramwave": {
-                "formula": {
-                    "path": "Library/Taps/mag7ster/homebrew-gramwave/Formula/gramwave.rb",
-                    "tap_git_revision": self.snapshot,
-                },
-                "bottle": {
-                    "root_url": "https://github.com/mag7ster/gramwave/releases/download/v1.0.0",
-                    "rebuild": 0,
-                    "tags": {arch: {"filename": filename, "sha256": hashlib.sha256(bottle.read_bytes()).hexdigest()}},
-                },
-            }}
-            (source / f"gramwave--1.0.0.{arch}.bottle.json").write_text(json.dumps(recipe))
-        for arch in ("x64", "arm64"):
-            source = self.work / "inputs" / f"windows-{arch}"
-            source.mkdir()
-            (source / f"gramwave-windows-{arch}.exe").write_bytes(arch.encode())
-
-    def assemble(self, snapshot=None):
-        return subprocess.run(
-            ["ansible-playbook", "-i", "localhost,", "packaging/release/assemble.yml"],
-            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
-            env={**os.environ, "WORK": str(self.work), "TAG": "v1.0.0",
-                 "TAP_SNAPSHOT": snapshot or self.snapshot, "ANSIBLE_NOCOWS": "1"},
-        )
-
-    def assert_rejected(self, error, snapshot=None):
-        result = self.assemble(snapshot)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(error, result.stdout + result.stderr)
-
-    def test_artifacts_are_collected_with_original_metadata(self):
-        result = self.assemble()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        dist = {file.name for file in (self.work / "dist").iterdir()}
-        self.assertEqual(len(dist), 5)
-        self.assertIn("gramwave-windows-arm64.exe", dist)
-        metadata = self.work / "metadata/gramwave-arm64_linux.json"
-        original, = (self.work / "inputs/homebrew-arm64_linux").glob("*.json")
-        self.assertEqual(json.loads(metadata.read_text()), json.loads(original.read_text()))
-
-    def test_differing_snapshot_fails_assembly(self):
-        self.assert_rejected("tap_git_revision", "b" * 40)
-
-    def test_missing_required_metadata_fails_assembly(self):
-        recipe, = (self.work / "inputs/homebrew-arm64_linux").glob("*.json")
-        metadata = json.loads(recipe.read_text())
-        del metadata["mag7ster/gramwave/gramwave"]["bottle"]["rebuild"]
-        recipe.write_text(json.dumps(metadata))
-        self.assert_rejected("rebuild")
-
-    def test_bad_checksum_fails_assembly(self):
-        bottle, = (self.work / "inputs/homebrew-arm64_linux").glob("*.tar.gz")
-        bottle.write_bytes(b"corrupt")
-        self.assert_rejected("Checksum mismatch")
-
-    def test_requested_tdlib_bottles_must_exist(self):
-        (self.work / "tdlib-bottles").write_text("true\n")
-        self.assert_rejected("gramwave-tdlib")
+class HomebrewFormulaTests(unittest.TestCase):
+    def test_formula_requires_and_pins_every_release_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            targets = ("linux-x86_64", "linux-aarch64", "macos-arm64")
+            paths = [Path(directory) / f"gramwave-{target}.tar.gz" for target in targets]
+            command = ["bash", "packaging/homebrew/render-formula.sh", directory,
+                       "https://example.com/v1.0.0", "1.0.0"]
+            for path in paths:
+                path.write_bytes(path.name.encode())
+            recipe = subprocess.check_output(command, text=True)
+            for path in paths:
+                self.assertIn(f"https://example.com/v1.0.0/{path.name}", recipe)
+                self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), recipe)
+            paths[1].unlink()
+            result = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
 
 
 class GitHubReleaseTests(unittest.TestCase):

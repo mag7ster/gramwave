@@ -173,41 +173,16 @@ jobs:
           tap=$(brew --repository "$TAP_NAME")
           git -C "$tap" fetch origin "$TAP_BASE"
           git -C "$tap" switch --force-create main "$TAP_BASE"
-      - name: Select the Homebrew package version
-        id: version
-        env:
-          REHEARSAL: ${{ github.event_name == 'workflow_dispatch' }}
-        run: |
-          current=$(brew info --json=v2 "$TAP_NAME/gramwave" | jq -er '.formulae[0].versions.stable')
-          version=$(jq -ner --arg requested "${TAG#v}" --arg current "$current" --arg rehearsal "$REHEARSAL" '
-            def parts: split(".") | map(tonumber);
-            if ($requested | parts) > ($current | parts) then $requested
-            elif $rehearsal == "true" and $requested == $current then $requested + ".1"
-            else error("v\($requested) must be newer than the tap version v\($current)")
-            end
-          ')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Update the Gramwave formula
+      - name: Prepare the source build recipe
         env:
           SOURCE_URL: ${{ github.event_name == 'workflow_dispatch' && format('https://github.com/mag7ster/gramwave/archive/{0}.tar.gz', needs.source.outputs.commit) || format('https://github.com/mag7ster/gramwave/archive/refs/tags/{0}.tar.gz', needs.source.outputs.tag) }}
-          PACKAGE_VERSION: ${{ steps.version.outputs.version }}
-        run: brew bump-formula-pr --write-only --no-audit --url="$SOURCE_URL" --version="$PACKAGE_VERSION" "$TAP_NAME/gramwave"
-      - name: Check for existing Linux TDLib bottles
-        id: tdlib
-        if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'homebrew-formula'
         run: |
-          rebuild=$(brew info --json=v2 "$TAP_NAME/gramwave-tdlib" |
-            jq -r --slurpfile targets packaging/homebrew-targets.json '
-              .formulae[0].bottle.stable.files as $bottles |
-              any($targets[0][] | select(.os == "linux"); $bottles[.arch] == null)
-            ')
-          echo "rebuild=$rebuild" >> "$GITHUB_OUTPUT"
-      - name: Bump TDLib when a Linux bottle is missing
-        if: steps.tdlib.outputs.rebuild == 'true'
-        run: brew bump-revision --write-only --remove-bottle-block "$TAP_NAME/gramwave-tdlib"
+          tap=$(brew --repository "$TAP_NAME")
+          checksum=$(curl --fail --silent --show-error --location "$SOURCE_URL" | sha256sum | cut -d ' ' -f 1)
+          sed -E "s|^  url .*|  url \"$SOURCE_URL\"|; s|^  sha256 .*|  sha256 \"$checksum\"|; s|^  version .*|  version \"${TAG#v}\"|" \
+            packaging/homebrew/gramwave.rb > "$tap/Formula/gramwave.rb"
       - name: Bundle the prepared tap
         env:
-          BUILD_TDLIB: ${{ steps.tdlib.outputs.rebuild || 'false' }}
           GIT_AUTHOR_NAME: github-actions[bot]
           GIT_COMMITTER_NAME: github-actions[bot]
           GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
@@ -218,7 +193,6 @@ jobs:
           git -C "$tap" add -- Formula
           git -C "$tap" commit --allow-empty -m "Package Gramwave ${TAG#v}"
           git -C "$tap" bundle create "$PWD/prepared-tap/tap.bundle" main
-          printf '%s\n' "$BUILD_TDLIB" > prepared-tap/tdlib-bottles
       - name: Store the prepared tap
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -257,14 +231,6 @@ jobs:
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           mkdir "$DIST"
           if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
-      - name: Select a Python version supported by Ansible
-        if: runner.os == 'macOS'
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.14'
-      - name: Install Ansible on macOS
-        if: runner.os == 'macOS'
-        run: pipx install --python "$(command -v python)" ansible-core==2.21.5
       - name: Prepare Telegram build credentials
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
@@ -277,119 +243,37 @@ jobs:
           umask 077
           printf '%s\n' "$TELEGRAM_CONFIG" > "$RUNNER_TEMP/gramwave-telegram.conf"
           if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$RUNNER_TEMP/gramwave-telegram.conf"; fi
-      - name: Start the pinned Linux build environment
-        id: build-container
-        if: runner.os == 'Linux'
-        run: |
-          docker run --detach --rm --name gramwave-homebrew --platform ${{ matrix.platform }} \
-            -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_INSTALL_CLEANUP=1 -e HOMEBREW_MAKE_JOBS=4 \
-            --workdir /work/dist -e HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG=/telegram.conf \
-            -v "$WORK:/work:ro" -v "$DIST:/work/dist" -v "$RUNNER_TEMP/gramwave-telegram.conf:/telegram.conf:ro" \
-            "$BREW_IMAGE" sleep infinity
-      - name: Build the release bottles
+      - name: Build and verify the release archive
         env:
-          BOTTLE_ARCH: ${{ matrix.arch }}
-          BOTTLE_MODE: build
           HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG: ${{ runner.temp }}/gramwave-telegram.conf
-        run: ansible-playbook -i localhost, packaging/homebrew/bottles.yml
-      - name: Stop the build container
-        if: always() && steps.build-container.outcome == 'success'
-        run: docker rm --force gramwave-homebrew
+        run: |
+          case "${{ matrix.arch }}" in
+            x86_64_linux) platform=linux-x86_64 ;;
+            arm64_linux) platform=linux-aarch64 ;;
+            arm64_sequoia) platform=macos-arm64 ;;
+            *) exit 1 ;;
+          esac
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            for mode in build verify; do
+              credential=()
+              if [[ "$mode" == build ]]; then
+                credential=(-v "$HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG:/telegram.conf:ro" -e HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG=/telegram.conf)
+              fi
+              docker run --rm --platform "${{ matrix.platform }}" \
+                -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_MAKE_JOBS=4 \
+                "${credential[@]}" -v "$WORK:/work:ro" -v "$DIST:/work/dist" \
+                -v "$PWD/packaging/homebrew:/tools:ro" "$BREW_IMAGE" \
+                bash /tools/package.sh "$mode" "$platform" "${TAG#v}" /work
+            done
+          else
+            export HOMEBREW_NO_AUTO_UPDATE=1 MACOSX_DEPLOYMENT_TARGET=15.0
+            bash packaging/homebrew/package.sh build "$platform" "${TAG#v}" "$WORK"
+            unset HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG
+            bash packaging/homebrew/package.sh verify "$platform" "${TAG#v}" "$WORK"
+          fi
       - name: Remove Telegram build credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/gramwave-telegram.conf"
-      - name: Start a fresh Linux environment for the install test
-        id: verify-container
-        if: runner.os == 'Linux'
-        run: |
-          docker run --detach --rm --name gramwave-homebrew --platform ${{ matrix.platform }} \
-            -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_NO_INSTALL_CLEANUP=1 -e HOMEBREW_MAKE_JOBS=4 \
-            -v "$WORK:/work:ro" "$BREW_IMAGE" sleep infinity
-      - name: Verify the installed bottles
-        env:
-          BOTTLE_ARCH: ${{ matrix.arch }}
-          BOTTLE_MODE: verify
-        run: ansible-playbook -i localhost, packaging/homebrew/bottles.yml
-      - name: Stop the installation test container
-        if: always() && steps.verify-container.outcome == 'success'
-        run: docker rm --force gramwave-homebrew
-      - name: Store verified bottles and metadata
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: homebrew-${{ matrix.arch }}
-          overwrite: true
-          path: ${{ env.DIST }}/
-          if-no-files-found: error
-          compression-level: 0
-
-  windows:
-    needs: [source, ports]
-    name: Windows (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
-    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.ports.outputs.windows) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ needs.source.outputs.commit }}
-          fetch-depth: 0
-          persist-credentials: false
-      - run: rustup toolchain install stable --profile minimal
-      - run: rustup target add --toolchain stable ${{ matrix.target }}
-      - name: Check out the workflow's Windows tools
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: .release-tools
-          sparse-checkout: |
-            .github/actions/setup-windows-tdlib
-            .github/actions/verify-windows-package
-            packaging/windows
-            packaging/windows-tdlib
-          persist-credentials: false
-      - uses: ./.release-tools/.github/actions/setup-windows-tdlib
-        with:
-          runner-image: ${{ matrix.runner }}
-          target: ${{ matrix.target }}
-          architecture: ${{ matrix.arch }}
-      - name: Compile the Windows icon resource
-        shell: pwsh
-        run: llvm-rc /I assets /fo "$env:RUNNER_TEMP/gramwave.res" .release-tools/packaging/windows/gramwave.rc
-      - name: Prepare Telegram build credentials
-        shell: pwsh
-        env:
-          DRY_RUN: ${{ github.event_name != 'push' }}
-          TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
-        run: |
-          $config = $env:TELEGRAM_CONFIG
-          if ($env:DRY_RUN -eq 'true') { $config = "1`n" + ('0' * 32) }
-          if (!$config) { throw 'Set TELEGRAM_CONFIG in release-build' }
-          Set-Content -LiteralPath "$env:RUNNER_TEMP/gramwave-telegram.conf" -Value $config -Encoding ascii
-      - name: Build the standalone Windows executable
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
-        env:
-          GOARCH: ${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
-          RUSTUP_TOOLCHAIN: stable
-          GRAMWAVE_TELEGRAM_CONFIG: ${{ runner.temp }}/gramwave-telegram.conf
-        with:
-          version: v2.20.3
-          args: >-
-            build --snapshot --single-target --clean --config .release-tools/packaging/windows/goreleaser.yaml
-            --output gramwave-windows-${{ matrix.arch }}.exe
-      - name: Remove Telegram build credentials
-        if: always()
-        shell: pwsh
-        run: Remove-Item -LiteralPath "$env:RUNNER_TEMP/gramwave-telegram.conf" -ErrorAction SilentlyContinue
-      - name: Verify Windows executable
-        uses: ./.release-tools/.github/actions/verify-windows-package
-        with:
-          executable: gramwave-windows-${{ matrix.arch }}.exe
-          architecture: ${{ matrix.arch }}
-          tag: ${{ needs.source.outputs.tag }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-${{ matrix.arch }}
@@ -422,22 +306,27 @@ jobs:
         with:
           name: prepared-tap
           path: ${{ env.WORK }}
-      - name: Check and collect packages
-        shell: bash
+      - name: Collect verified archives and stage the tap update
+        env:
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
-          snapshot=$(git -C "$WORK/tap" rev-parse HEAD)
           test "$(git -C "$WORK/tap" rev-parse HEAD^)" = "$TAP_BASE"
-          echo "TAP_SNAPSHOT=$snapshot" >> "$GITHUB_ENV"
-      - name: Validate and stage release packages
-        run: ansible-playbook -i localhost, packaging/release/assemble.yml
-      - name: Write release checksums
-        shell: bash
-        working-directory: ${{ env.WORK }}/dist
-        run: sha256sum -- *.tar.gz *.exe | LC_ALL=C sort -k2 > SHA256SUMS
-      - uses: ./.github/actions/merge-homebrew-bottles
-        with:
-          work: ${{ env.WORK }}
+          mkdir "$WORK/dist"
+          for entry in x86_64_linux:linux-x86_64 arm64_linux:linux-aarch64 arm64_sequoia:macos-arm64; do
+            cp "$WORK/inputs/homebrew-${entry%%:*}/gramwave-${entry#*:}.tar.gz" "$WORK/dist/"
+          done
+          for arch in x64 arm64; do
+            cp "$WORK/inputs/windows-$arch/gramwave-windows-$arch.exe" "$WORK/dist/"
+          done
+          cd "$WORK/dist"
+          sha256sum -- *.tar.gz *.exe | LC_ALL=C sort -k2 > SHA256SUMS
+          bash "$GITHUB_WORKSPACE/packaging/homebrew/render-formula.sh" "$PWD" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "${TAG#v}" > "$WORK/tap/Formula/gramwave.rb"
+          git -C "$WORK/tap" add -- Formula/gramwave.rb
+          git -C "$WORK/tap" commit --amend --no-edit
+          git -C "$WORK/tap" bundle create "$PWD/tap.bundle" -1 main
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: artifact
         with:

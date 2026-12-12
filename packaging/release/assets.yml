@@ -44,7 +44,7 @@
           ansible.builtin.stat:
             path: "{{ item }}"
             checksum_algorithm: sha256
-          loop: "{{ query('ansible.builtin.fileglob', dist ~ '/*.bottle.tar.gz', dist ~ '/*.exe') + [dist ~ '/SHA256SUMS'] }}"
+          loop: "{{ query('ansible.builtin.fileglob', dist ~ '/*.tar.gz', dist ~ '/*.exe') + [dist ~ '/SHA256SUMS'] }}"
           register: expected_assets
 
         - name: Match each local file to its GitHub asset
