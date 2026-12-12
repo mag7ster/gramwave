@@ -34,6 +34,24 @@ codesign --verify --deep --strict "$check_dir/Gramwave.app"
 "$check_dir/Gramwave.app/Contents/MacOS/gramwave" --demo
 ```
 
+To check a Linux rehearsal installation before publishing, run the same Homebrew
+check in a disposable container. Run from the Gramwave checkout used for the
+rehearsal. It uses that run's tap snapshot to install TDLib and other dependencies.
+
+```sh
+chmod 755 "$check_dir"
+mkdir "$check_dir/dist"
+mv "$check_dir/gramwave-$platform.tar.gz" "$check_dir/dist/"
+gh run download RUN_ID -n prepared-tap -D "$check_dir"
+git clone --branch main "$check_dir/tap.bundle" "$check_dir/tap"
+docker run --rm -e HOMEBREW_NO_AUTO_UPDATE=1 \
+  -v "$check_dir:/work:ro" -v "$PWD/packaging/homebrew:/tools:ro" \
+  ghcr.io/homebrew/brew:7.0.16@sha256:af4248b6688e954119fc2f61fbd8a26ea85d309df91ac065913d423c57a04549 \
+  bash /tools/package.sh verify "$platform" X.Y.Z /work
+```
+
+Replace `X.Y.Z` with the app version used by the rehearsal.
+
 A rehearsal uses a test Telegram API pair. Use the published build for sign-in tests.
 After the release and tap update are public, verify the standard installation:
 
