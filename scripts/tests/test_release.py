@@ -73,6 +73,7 @@ if name == "gh" and "--paginate" in sys.argv:
                  "REQUEST_LOG": str(self.log), "RELEASE_PAGES": json.dumps(pages),
                  "ANSIBLE_NOCOWS": "1"},
         )
+        self.assertTrue(self.log.exists(), result.stdout + result.stderr)
         return result, [json.loads(line) for line in self.log.read_text().splitlines()][1:]
 
     def test_retry_uploads_only_missing_draft_assets(self):

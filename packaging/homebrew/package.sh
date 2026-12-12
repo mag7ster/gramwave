@@ -42,12 +42,25 @@ else
   [[ $mode == verify ]]
   if brew list --versions "$formula" | grep -q .; then brew uninstall "$formula"; fi
   bash "$tools/render-formula.sh" "$dist" "file://$dist" "$version" "$platform" > "$recipe"
+  if [[ $platform == linux-* ]]; then
+    cellar=$(brew --cellar)
+    mkdir -p "$cellar"
+    before=$(du -sB1 "$cellar" | cut -f 1)
+  fi
   brew install "$formula"
   brew linkage --test "$formula"
   brew test "$formula"
   executable=$(brew --prefix "$formula")/bin/gramwave
   if [[ $platform == linux-* ]]; then
+    after=$(du -sB1 "$cellar" | cut -f 1)
+    (( after - before <= 1342177280 ))
+    dependencies=$(brew deps --full-name "$formula")
+    if grep -Eq '(^|/)(llvm(@[^/]+)?|mesa|ffmpeg(@[^/]+)?|mpv|gramwave-mpv)$' <<< "$dependencies"; then
+      exit 1
+    fi
     linkage=$(ldd "$executable")
+    [[ $linkage == *'libasound.so.2 => /'* ]]
+    [[ -x $(brew --prefix glib)/bin/gio ]]
     [[ $linkage != *'not found'* ]]
     [[ $linkage =~ libtdjson[.]so[.]1[.]8[.]61.*(/opt/|/Cellar/)gramwave-tdlib/ ]]
     brew linkage --test "$tap/gramwave-tdlib"
