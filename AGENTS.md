@@ -59,7 +59,7 @@ Run native checks with `cargo test --workspace --locked --features native-tests 
 
 ## Commit & Pull Request Guidelines
 
-History uses imperative, capitalized subjects such as “Fix…” or “Add…”, without mandatory prefixes. Keep commits focused. PRs should explain behavior, link relevant issues, report validation and manual-test gaps, and include screenshots for visual changes. Push changes to a topic branch and open a PR. Merge after Format, Rust (default), and Rust (minimal) pass.
+History uses imperative, capitalized subjects such as “Fix…” or “Add…”, without mandatory prefixes. Keep commits focused. PRs should explain behavior, link relevant issues, report validation and manual-test gaps, and include screenshots for visual changes. Push changes to a topic branch and open a PR. Always use squash merge. Merge after Format, Rust (default), and Rust (minimal) pass.
 
 Before handing the task back to the user, release the topic branch from any
 temporary worktree you created so the user can switch to it in the main
