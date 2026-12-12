@@ -274,6 +274,83 @@ jobs:
       - name: Remove Telegram build credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/gramwave-telegram.conf"
+      - name: Store the verified archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: homebrew-${{ matrix.arch }}
+          overwrite: true
+          path: ${{ env.DIST }}/
+          if-no-files-found: error
+          compression-level: 0
+
+  windows:
+    needs: [source, ports]
+    name: Windows (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    environment: ${{ github.event_name == 'push' && 'release-build' || 'release-check' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.ports.outputs.windows) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup target add --toolchain stable ${{ matrix.target }}
+      - name: Check out the workflow's Windows tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-tools
+          sparse-checkout: |
+            .github/actions/setup-windows-tdlib
+            .github/actions/verify-windows-package
+            packaging/windows
+            packaging/windows-tdlib
+          persist-credentials: false
+      - uses: ./.release-tools/.github/actions/setup-windows-tdlib
+        with:
+          runner-image: ${{ matrix.runner }}
+          target: ${{ matrix.target }}
+          architecture: ${{ matrix.arch }}
+      - name: Compile the Windows icon resource
+        shell: pwsh
+        run: llvm-rc /I assets /fo "$env:RUNNER_TEMP/gramwave.res" .release-tools/packaging/windows/gramwave.rc
+      - name: Prepare Telegram build credentials
+        shell: pwsh
+        env:
+          DRY_RUN: ${{ github.event_name != 'push' }}
+          TELEGRAM_CONFIG: ${{ github.event_name == 'push' && secrets.TELEGRAM_CONFIG || '' }}
+        run: |
+          $config = $env:TELEGRAM_CONFIG
+          if ($env:DRY_RUN -eq 'true') { $config = "1`n" + ('0' * 32) }
+          if (!$config) { throw 'Set TELEGRAM_CONFIG in release-build' }
+          Set-Content -LiteralPath "$env:RUNNER_TEMP/gramwave-telegram.conf" -Value $config -Encoding ascii
+      - name: Build the standalone Windows executable
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
+        env:
+          GOARCH: ${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
+          RUSTUP_TOOLCHAIN: stable
+          GRAMWAVE_TELEGRAM_CONFIG: ${{ runner.temp }}/gramwave-telegram.conf
+        with:
+          version: v2.20.3
+          args: >-
+            build --snapshot --single-target --clean --config .release-tools/packaging/windows/goreleaser.yaml
+            --output gramwave-windows-${{ matrix.arch }}.exe
+      - name: Remove Telegram build credentials
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath "$env:RUNNER_TEMP/gramwave-telegram.conf" -ErrorAction SilentlyContinue
+      - name: Verify Windows executable
+        uses: ./.release-tools/.github/actions/verify-windows-package
+        with:
+          executable: gramwave-windows-${{ matrix.arch }}.exe
+          architecture: ${{ matrix.arch }}
+          tag: ${{ needs.source.outputs.tag }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-${{ matrix.arch }}
