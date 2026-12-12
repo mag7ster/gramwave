@@ -64,6 +64,11 @@
                 src: Info.plist.j2
                 dest: "{{ app }}/Info.plist"
                 mode: '0644'
+            - name: Stage the existing Gramwave icon in macOS format
+              ansible.builtin.copy:
+                src: "{{ source }}/assets/gramwave.icns"
+                dest: "{{ app }}/Resources/gramwave.icns"
+                mode: '0644'
             - name: Stage TDLib
               ansible.builtin.copy:
                 src: "{{ tdlib }}/libtdjson.1.8.61.dylib"
