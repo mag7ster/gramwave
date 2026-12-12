@@ -110,6 +110,7 @@ jobs:
     with:
       ref: ${{ needs.source.outputs.commit }}
       windows-only: ${{ inputs.target == 'windows' }}
+      matrix-only: ${{ inputs.target == 'linux' || inputs.target == 'macos' }}
       desktop-target: ${{ inputs.target }}
 
   desktop:

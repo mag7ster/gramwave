@@ -19,6 +19,9 @@ on:
       windows-only:
         type: boolean
         default: false
+      matrix-only:
+        type: boolean
+        default: false
       desktop-target:
         type: string
         default: all
@@ -70,6 +73,7 @@ jobs:
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
 
   native:
+    if: inputs.matrix-only != true
     needs: targets
     name: Native (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}
