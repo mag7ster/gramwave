@@ -690,7 +690,12 @@ fn streamed_next_prepares_before_eof_and_survives_late_data() {
             assert!(index < playback_events.len() - 1);
             playback_events.remove(index);
         }
-        assert_eq!(playback_events, vec![PlaybackEvent::Loaded, expected]);
+        // Manual Next can replace the first track before its asynchronous load completes.
+        if manual && playback_events.first() != Some(&PlaybackEvent::Loaded) {
+            assert_eq!(playback_events, [expected]);
+        } else {
+            assert_eq!(playback_events, [PlaybackEvent::Loaded, expected]);
+        }
         assert!(player.snapshot().position < 0.2);
         player.shutdown(Duration::from_secs(1)).unwrap();
     }

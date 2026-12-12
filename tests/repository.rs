@@ -249,11 +249,11 @@ fn volume_does_not_write_library_and_flush_reports_write_failure() {
     let (mut store, mut state) = Store::open(&path).unwrap();
     state.playlists = vec![Playlist {
         id: 1,
-        tracks: (0..20_000)
+        tracks: (1..=3)
             .map(|message| Track {
                 chat: 1,
                 message,
-                title: "large library".repeat(10),
+                title: format!("Track {message}"),
                 ..Default::default()
             })
             .collect(),
@@ -262,7 +262,15 @@ fn volume_does_not_write_library_and_flush_reports_write_failure() {
     store.save(state).unwrap();
     store.flush().unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch("CREATE TRIGGER reject_library BEFORE UPDATE ON library BEGIN SELECT RAISE(FAIL, 'library must not be written'); END;").unwrap();
+    for table in ["library", "track_records", "track_order"] {
+        for operation in ["INSERT", "UPDATE", "DELETE"] {
+            db.execute_batch(&format!(
+                "CREATE TRIGGER reject_{table}_{operation} BEFORE {operation} ON {table}
+                 BEGIN SELECT RAISE(FAIL, 'library must not be written'); END;"
+            ))
+            .unwrap();
+        }
+    }
     for volume in 0..100 {
         store.save_volume(volume as f32, volume as f32).unwrap();
     }
