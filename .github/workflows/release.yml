@@ -231,6 +231,14 @@ jobs:
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           mkdir "$DIST"
           if [[ "$RUNNER_OS" == Linux ]]; then sudo chown 1000:1000 "$DIST"; fi
+      - name: Select a Python version supported by Ansible
+        if: runner.os == 'macOS'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Install Ansible on macOS
+        if: runner.os == 'macOS'
+        run: pipx install --python "$(command -v python)" ansible-core==2.21.5
       - name: Prepare Telegram build credentials
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' }}
@@ -253,23 +261,26 @@ jobs:
             arm64_sequoia) platform=macos-arm64 ;;
             *) exit 1 ;;
           esac
+          export ARCHIVE_PLATFORM="$platform"
           if [[ "$RUNNER_OS" == Linux ]]; then
+            trap 'docker rm -f gramwave-homebrew >/dev/null 2>&1 || true' EXIT
             for mode in build verify; do
               credential=()
               if [[ "$mode" == build ]]; then
                 credential=(-v "$HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG:/telegram.conf:ro" -e HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG=/telegram.conf)
               fi
-              docker run --rm --platform "${{ matrix.platform }}" \
+              docker run --detach --rm --name gramwave-homebrew --platform "${{ matrix.platform }}" \
                 -e HOMEBREW_NO_AUTO_UPDATE=1 -e HOMEBREW_MAKE_JOBS=4 \
                 "${credential[@]}" -v "$WORK:/work:ro" -v "$DIST:/work/dist" \
-                -v "$PWD/packaging/homebrew:/tools:ro" "$BREW_IMAGE" \
-                bash /tools/package.sh "$mode" "$platform" "${TAG#v}" /work
+                "$BREW_IMAGE" sleep infinity
+              ARCHIVE_MODE="$mode" ansible-playbook -i localhost, packaging/homebrew/archives.yml
+              docker rm -f gramwave-homebrew
             done
           else
-            export HOMEBREW_NO_AUTO_UPDATE=1 MACOSX_DEPLOYMENT_TARGET=15.0
-            bash packaging/homebrew/package.sh build "$platform" "${TAG#v}" "$WORK"
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            ARCHIVE_MODE=build ansible-playbook -i localhost, packaging/homebrew/archives.yml
             unset HOMEBREW_GRAMWAVE_TELEGRAM_CONFIG
-            bash packaging/homebrew/package.sh verify "$platform" "${TAG#v}" "$WORK"
+            ARCHIVE_MODE=verify ansible-playbook -i localhost, packaging/homebrew/archives.yml
           fi
       - name: Remove Telegram build credentials
         if: always()
@@ -390,17 +401,8 @@ jobs:
         run: |
           git clone --branch main "$WORK/tap.bundle" "$WORK/tap"
           test "$(git -C "$WORK/tap" rev-parse HEAD^)" = "$TAP_BASE"
-          mkdir "$WORK/dist"
-          for entry in x86_64_linux:linux-x86_64 arm64_linux:linux-aarch64 arm64_sequoia:macos-arm64; do
-            cp "$WORK/inputs/homebrew-${entry%%:*}/gramwave-${entry#*:}.tar.gz" "$WORK/dist/"
-          done
-          for arch in x64 arm64; do
-            cp "$WORK/inputs/windows-$arch/gramwave-windows-$arch.exe" "$WORK/dist/"
-          done
+          ansible-playbook -i localhost, packaging/release/assemble.yml
           cd "$WORK/dist"
-          sha256sum -- *.tar.gz *.exe | LC_ALL=C sort -k2 > SHA256SUMS
-          bash "$GITHUB_WORKSPACE/packaging/homebrew/render-formula.sh" "$PWD" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" "${TAG#v}" > "$WORK/tap/Formula/gramwave.rb"
           git -C "$WORK/tap" add -- Formula/gramwave.rb
           git -C "$WORK/tap" commit --amend --no-edit
           git -C "$WORK/tap" bundle create "$PWD/tap.bundle" -1 main

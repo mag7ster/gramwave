@@ -1,0 +1,146 @@
+- name: Build or install a Homebrew release archive
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    work: "{{ lookup('env', 'WORK') }}"
+    dist: "{{ work }}/dist"
+    mode: "{{ lookup('env', 'ARCHIVE_MODE') }}"
+    platform: "{{ lookup('env', 'ARCHIVE_PLATFORM') }}"
+    linux: "{{ platform.startswith('linux-') }}"
+    execution: "{{ ['docker', 'exec', 'gramwave-homebrew'] if linux else [] }}"
+    brew_work: "{{ '/work' if linux else work }}"
+    tap: mag7ster/gramwave
+    formula: "{{ tap }}/gramwave"
+    archive: "gramwave-{{ platform }}.tar.gz"
+    version: "{{ lookup('env', 'TAG') | regex_replace('^v', '') }}"
+    base: "file://{{ brew_work }}/dist"
+    checksums: "{{ {platform: digest.stat.checksum} }}"
+  tasks:
+    - name: Validate the requested operation and platform
+      ansible.builtin.assert:
+        that:
+          - mode in ['build', 'verify']
+          - platform in ['linux-x86_64', 'linux-aarch64', 'macos-arm64']
+
+    - name: Check the release environment
+      ansible.builtin.command:
+        argv: "{{ execution + (['getconf', 'GNU_LIBC_VERSION'] if linux else ['sw_vers', '-productVersion']) }}"
+      register: os_version
+      changed_when: false
+      failed_when: os_version.rc != 0 or (linux and os_version.stdout != 'glibc 2.39') or (not linux and not os_version.stdout.startswith('15.'))
+
+    - name: Confirm the runner architecture
+      ansible.builtin.command:
+        argv: "{{ execution + ['uname', '-m'] }}"
+      register: machine
+      changed_when: false
+      failed_when: machine.rc != 0 or machine.stdout != platform.split('-', 1)[1]
+
+    - name: Trust the mounted Git repository
+      ansible.builtin.command:
+        argv: "{{ execution + ['git', 'config', '--global', '--add', 'safe.directory', brew_work + '/tap/.git'] }}"
+      when: linux
+
+    - name: Register the prepared tap
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'tap', tap, 'file://' + brew_work + '/tap'] }}"
+      when: linux or mode == 'build'
+
+    - name: Trust the prepared tap
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', 'trust', '--tap', tap] }}"
+
+    - name: Locate the installation prefix
+      ansible.builtin.command:
+        argv: "{{ execution + ['brew', '--prefix', formula] }}"
+      register: prefix
+      changed_when: false
+
+    - name: Build the release archive
+      when: mode == 'build'
+      block:
+        - name: Install Gramwave from the source recipe
+          ansible.builtin.command:
+            argv: "{{ execution + ['brew', 'install', '--build-from-source', formula] }}"
+          environment:
+            MACOSX_DEPLOYMENT_TARGET: '15.0'
+
+        - name: Pack the Linux binary and desktop files
+          ansible.builtin.command:
+            argv: "{{ execution + ['tar', '-C', prefix.stdout, '-czf', brew_work + '/dist/' + archive, 'bin/gramwave', 'share'] }}"
+          when: linux
+
+        - name: Pack the macOS application in an enclosing directory
+          when: not linux
+          block:
+            - name: Copy the application bundle
+              ansible.builtin.command:
+                argv: [ditto, "{{ prefix.stdout }}/libexec/Gramwave.app", "{{ work }}/stage/gramwave/Gramwave.app"]
+            - name: Pack the application bundle
+              ansible.builtin.command:
+                argv: [tar, -C, "{{ work }}/stage", -czf, "{{ dist }}/{{ archive }}", gramwave]
+
+    - name: Verify the release archive through Homebrew
+      when: mode == 'verify'
+      block:
+        - name: Hash the archive
+          ansible.builtin.stat:
+            path: "{{ dist }}/{{ archive }}"
+            checksum_algorithm: sha256
+          register: digest
+
+        - name: Render a formula with the local archive URL
+          ansible.builtin.template:
+            src: gramwave-binary.rb.j2
+            dest: "{{ work }}/gramwave.rb"
+            mode: '0644'
+
+        - name: Find the registered tap
+          ansible.builtin.command:
+            argv: "{{ execution + ['brew', '--repository', tap] }}"
+          register: tap_path
+          changed_when: false
+
+        - name: Remove the build from the macOS Cellar
+          ansible.builtin.command:
+            argv: [brew, uninstall, "{{ formula }}"]
+          when: not linux
+
+        - name: Install the binary formula into the test tap
+          ansible.builtin.command:
+            argv: "{{ execution + ['cp', brew_work + '/gramwave.rb', tap_path.stdout + '/Formula/gramwave.rb'] }}"
+
+        - name: Locate the Linux Cellar
+          ansible.builtin.command:
+            argv: "{{ execution + ['brew', '--cellar'] }}"
+          register: cellar
+          changed_when: false
+          when: linux
+
+        - name: Measure the empty Linux Cellar
+          ansible.builtin.command:
+            argv: "{{ execution + ['du', '-sB1', cellar.stdout] }}"
+          register: baseline
+          changed_when: false
+          when: linux
+
+        - name: Install the archive and run Homebrew tests
+          ansible.builtin.command:
+            argv: "{{ execution + ['brew'] + item + [formula] }}"
+          loop: [[install], [linkage, --test], [test]]
+
+        - name: Run the Linux runtime checks
+          ansible.builtin.include_tasks: verify-linux.yml
+          vars:
+            tdlib: "{{ tap }}/gramwave-tdlib"
+            gramwave: "{{ formula }}"
+            gramwave_prefix: "{{ prefix }}"
+          when: linux
+
+        - name: Verify the macOS bundle signature
+          ansible.builtin.command:
+            argv: [codesign, --verify, --deep, --strict, "{{ prefix.stdout }}/libexec/Gramwave.app"]
+          changed_when: false
+          when: not linux

@@ -1,0 +1,52 @@
+- name: Check TDLib linkage and formula test
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew'] + item + [tdlib] }}"
+  loop: [[linkage, --test], [test]]
+  changed_when: false
+
+- name: Read the Linux runtime dependency tree
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', 'deps', '--full-name', gramwave] }}"
+  register: dependencies
+  changed_when: false
+
+- name: Measure disk usage after installation
+  ansible.builtin.command:
+    argv: "{{ execution + ['du', '-sB1', cellar.stdout] }}"
+  register: total
+  changed_when: false
+
+- name: Require a lean runtime install
+  vars:
+    installed_bytes: "{{ (total.stdout.split() | first | int) - (baseline.stdout.split() | first | int) }}"
+  ansible.builtin.assert:
+    that:
+      - not dependencies.stdout is search('(?m)(^|/)(llvm(@[^/\n]+)?|mesa|ffmpeg(@[^/\n]+)?|mpv|gramwave-mpv)$')
+      - installed_bytes | int <= 1342177280
+    success_msg: "Added {{ installed_bytes }} bytes to the Cellar"
+    fail_msg: "Unexpected dependency or installation size ({{ installed_bytes }} bytes)"
+
+- name: Read the runtime library links
+  ansible.builtin.command:
+    argv: "{{ execution + ['ldd', gramwave_prefix.stdout + '/bin/gramwave'] }}"
+  register: linkage
+  changed_when: false
+
+- name: Require ALSA and the packaged TDLib without media libraries
+  ansible.builtin.assert:
+    that:
+      - "'not found' not in linkage.stdout"
+      - linkage.stdout is search('libasound[.]so[.]2 => /')
+      - linkage.stdout is search('libtdjson[.]so[.]1[.]8[.]61 => .*/(opt|Cellar)/gramwave-tdlib/')
+      - not linkage.stdout is search('lib(mpv|avcodec|avformat|avutil|swresample|swscale)[.]so')
+
+- name: Locate the GLib installation
+  ansible.builtin.command:
+    argv: "{{ execution + ['brew', '--prefix', 'glib'] }}"
+  register: glib_prefix
+  changed_when: false
+
+- name: Require the GIO executable
+  ansible.builtin.command:
+    argv: "{{ execution + ['test', '-x', glib_prefix.stdout + '/bin/gio'] }}"
+  changed_when: false

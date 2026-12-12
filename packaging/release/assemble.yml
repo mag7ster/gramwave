@@ -1,0 +1,53 @@
+- name: Assemble verified release archives
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    work: "{{ lookup('env', 'WORK') }}"
+    dist: "{{ work }}/dist"
+    tag: "{{ lookup('env', 'TAG') }}"
+    version: "{{ tag | regex_replace('^v', '') }}"
+    base: "https://github.com/{{ lookup('env', 'GITHUB_REPOSITORY') }}/releases/download/{{ tag }}"
+    packages:
+      linux-x86_64: homebrew-x86_64_linux/gramwave-linux-x86_64.tar.gz
+      linux-aarch64: homebrew-arm64_linux/gramwave-linux-aarch64.tar.gz
+      macos-arm64: homebrew-arm64_sequoia/gramwave-macos-arm64.tar.gz
+      windows-x64: windows-x64/gramwave-windows-x64.exe
+      windows-arm64: windows-arm64/gramwave-windows-arm64.exe
+    checksums: "{{ dict(staged.results | map(attribute='item.key') | zip(staged.results | map(attribute='stat.checksum'))) }}"
+  tasks:
+    - name: Create the distribution directory
+      ansible.builtin.file:
+        path: "{{ dist }}"
+        state: directory
+        mode: '0755'
+
+    - name: Collect every required verified archive
+      ansible.builtin.file:
+        src: "{{ work }}/inputs/{{ item.value }}"
+        path: "{{ dist }}/{{ item.value | basename }}"
+        state: hard
+      loop: "{{ packages | dict2items }}"
+
+    - name: Hash the staged packages
+      ansible.builtin.stat:
+        path: "{{ dist }}/{{ item.value | basename }}"
+        checksum_algorithm: sha256
+      register: staged
+      loop: "{{ packages | dict2items }}"
+
+    - name: Write the stable formula with all archive hashes
+      ansible.builtin.template:
+        src: ../homebrew/gramwave-binary.rb.j2
+        dest: "{{ work }}/tap/Formula/gramwave.rb"
+        mode: '0644'
+
+    - name: Write SHA256SUMS
+      ansible.builtin.copy:
+        dest: "{{ dist }}/SHA256SUMS"
+        mode: '0644'
+        content: |
+          {% for result in staged.results | sort(attribute='stat.path') %}
+          {{ result.stat.checksum }}  {{ result.stat.path | basename }}
+          {% endfor %}

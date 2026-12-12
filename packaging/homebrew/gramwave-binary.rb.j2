@@ -1,17 +1,17 @@
 class Gramwave < Formula
   desc "Read-only Telegram music player"
   homepage "https://github.com/mag7ster/gramwave"
-  version "@VERSION@"
+  version "{{ version }}"
   license "MIT"
 
   on_linux do
     on_intel do
-      url "@BASE@/gramwave-linux-x86_64.tar.gz"
-      sha256 "@LINUX_X64@"
+      url "{{ base }}/gramwave-linux-x86_64.tar.gz"
+      sha256 "{{ checksums.get("linux-x86_64", "0" * 64) }}"
     end
     on_arm do
-      url "@BASE@/gramwave-linux-aarch64.tar.gz"
-      sha256 "@LINUX_ARM@"
+      url "{{ base }}/gramwave-linux-aarch64.tar.gz"
+      sha256 "{{ checksums.get("linux-aarch64", "0" * 64) }}"
     end
     depends_on "alsa-lib"
     depends_on "glib"
@@ -22,8 +22,8 @@ class Gramwave < Formula
   end
 
   on_macos do
-    url "@BASE@/gramwave-macos-arm64.tar.gz"
-    sha256 "@MACOS_ARM@"
+    url "{{ base }}/gramwave-macos-arm64.tar.gz"
+    sha256 "{{ checksums.get("macos-arm64", "0" * 64) }}"
     depends_on arch: :arm64
     depends_on macos: :sequoia
     depends_on "openssl@3"

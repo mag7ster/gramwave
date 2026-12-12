@@ -10,20 +10,30 @@ import unittest
 class HomebrewFormulaTests(unittest.TestCase):
     def test_formula_requires_and_pins_every_release_archive(self):
         with tempfile.TemporaryDirectory() as directory:
-            targets = ("linux-x86_64", "linux-aarch64", "macos-arm64")
-            paths = [Path(directory) / f"gramwave-{target}.tar.gz" for target in targets]
-            command = ["bash", "packaging/homebrew/render-formula.sh", directory,
-                       "https://example.com/v1.0.0", "1.0.0"]
+            work = Path(directory)
+            (work / "tap/Formula").mkdir(parents=True)
+            files = {
+                "homebrew-x86_64_linux": "gramwave-linux-x86_64.tar.gz",
+                "homebrew-arm64_linux": "gramwave-linux-aarch64.tar.gz",
+                "homebrew-arm64_sequoia": "gramwave-macos-arm64.tar.gz",
+                "windows-x64": "gramwave-windows-x64.exe",
+                "windows-arm64": "gramwave-windows-arm64.exe",
+            }
+            paths = [work / "inputs" / artifact / filename for artifact, filename in files.items()]
+            command = ["ansible-playbook", "-i", "localhost,", "packaging/release/assemble.yml"]
+            env = {**os.environ, "WORK": directory, "TAG": "v1.0.0", "GITHUB_REPOSITORY": "owner/repo"}
             for path in paths:
+                path.parent.mkdir(parents=True)
                 path.write_bytes(path.name.encode())
-            recipe = subprocess.check_output(command, text=True)
-            for path in paths:
-                self.assertIn(f"https://example.com/v1.0.0/{path.name}", recipe)
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            recipe = (work / "tap/Formula/gramwave.rb").read_text()
+            for path in paths[:3]:
+                self.assertIn(f"https://github.com/owner/repo/releases/download/v1.0.0/{path.name}", recipe)
                 self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), recipe)
             paths[1].unlink()
-            result = subprocess.run(command, capture_output=True)
+            result = subprocess.run(command, env=env, capture_output=True)
             self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(result.stdout, b"")
 
 
 class GitHubReleaseTests(unittest.TestCase):
