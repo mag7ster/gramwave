@@ -7,15 +7,14 @@ import tempfile
 import unittest
 
 
-class HomebrewFormulaTests(unittest.TestCase):
-    def test_formula_requires_and_pins_every_release_archive(self):
+class ReleaseAssemblyTests(unittest.TestCase):
+    def test_checksums_require_every_release_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
-            (work / "tap/Formula").mkdir(parents=True)
             files = {
-                "homebrew-x86_64_linux": "gramwave-linux-x86_64.tar.gz",
-                "homebrew-arm64_linux": "gramwave-linux-aarch64.tar.gz",
-                "homebrew-arm64_sequoia": "gramwave-macos-arm64.tar.gz",
+                "desktop-linux-x86_64": "gramwave-linux-x86_64.tar.gz",
+                "desktop-linux-arm64": "gramwave-linux-arm64.tar.gz",
+                "desktop-macos-arm64": "gramwave-macos-arm64.tar.gz",
                 "windows-x64": "gramwave-windows-x64.exe",
                 "windows-arm64": "gramwave-windows-arm64.exe",
             }
@@ -27,10 +26,9 @@ class HomebrewFormulaTests(unittest.TestCase):
                 path.write_bytes(path.name.encode())
             result = subprocess.run(command, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            recipe = (work / "tap/Formula/gramwave.rb").read_text()
-            for path in paths[:3]:
-                self.assertIn(f"https://github.com/owner/repo/releases/download/v1.0.0/{path.name}", recipe)
-                self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), recipe)
+            manifest = (work / "dist/SHA256SUMS").read_text()
+            for path in paths:
+                self.assertIn(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}", manifest)
             paths[1].unlink()
             result = subprocess.run(command, env=env, capture_output=True)
             self.assertNotEqual(result.returncode, 0)

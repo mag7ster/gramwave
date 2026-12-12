@@ -99,6 +99,11 @@ fn telegram() {
         tdjson.display()
     );
     println!("cargo:rustc-link-lib=dylib=tdjson");
+    if os == "linux" && cfg!(feature = "release-branding") {
+        println!("cargo:rustc-link-arg=-Wl,--enable-new-dtags");
+        println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/../lib");
+        return;
+    }
     println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib.display());
     if os == "macos" {
         println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");

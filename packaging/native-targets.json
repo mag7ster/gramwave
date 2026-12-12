@@ -1,5 +1,14 @@
 [
   {
+    "name": "linux-x86_64",
+    "os": "linux",
+    "runner": "ubuntu-24.04",
+    "target": "x86_64-unknown-linux-gnu",
+    "features": "audio,webm-emoji,telegram,vulkan",
+    "tdlib-archive": "tdlib-1.8.61-linux-x86_64.zip",
+    "tdlib-sha256": "997069633f54306ada33776d2c4a530017d2e7325a22e0f12701d52438c37383"
+  },
+  {
     "name": "linux-arm64",
     "os": "linux",
     "runner": "ubuntu-24.04-arm",

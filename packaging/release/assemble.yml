@@ -7,15 +7,12 @@
     work: "{{ lookup('env', 'WORK') }}"
     dist: "{{ work }}/dist"
     tag: "{{ lookup('env', 'TAG') }}"
-    version: "{{ tag | regex_replace('^v', '') }}"
-    base: "https://github.com/{{ lookup('env', 'GITHUB_REPOSITORY') }}/releases/download/{{ tag }}"
     packages:
-      linux-x86_64: homebrew-x86_64_linux/gramwave-linux-x86_64.tar.gz
-      linux-aarch64: homebrew-arm64_linux/gramwave-linux-aarch64.tar.gz
-      macos-arm64: homebrew-arm64_sequoia/gramwave-macos-arm64.tar.gz
+      linux-x86_64: desktop-linux-x86_64/gramwave-linux-x86_64.tar.gz
+      linux-arm64: desktop-linux-arm64/gramwave-linux-arm64.tar.gz
+      macos-arm64: desktop-macos-arm64/gramwave-macos-arm64.tar.gz
       windows-x64: windows-x64/gramwave-windows-x64.exe
       windows-arm64: windows-arm64/gramwave-windows-arm64.exe
-    checksums: "{{ dict(staged.results | map(attribute='item.key') | zip(staged.results | map(attribute='stat.checksum'))) }}"
   tasks:
     - name: Create the distribution directory
       ansible.builtin.file:
@@ -36,12 +33,6 @@
         checksum_algorithm: sha256
       register: staged
       loop: "{{ packages | dict2items }}"
-
-    - name: Write the stable formula with all archive hashes
-      ansible.builtin.template:
-        src: ../homebrew/gramwave-binary.rb.j2
-        dest: "{{ work }}/tap/Formula/gramwave.rb"
-        mode: '0644'
 
     - name: Write SHA256SUMS
       ansible.builtin.copy:
