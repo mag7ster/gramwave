@@ -1,6 +1,6 @@
 [package]
 name = "gramwave"
-version = "0.4.5"
+version = "0.4.6"
 edition = "2024"
 license = "MIT"
 description = "Gramwave, a read-only Telegram music player"
