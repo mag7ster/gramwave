@@ -9,7 +9,7 @@
     tdlib: "{{ lookup('env', 'GRAMWAVE_TDLIB_DIR') }}/lib"
     linux: "{{ platform.startswith('linux-') }}"
     source: "{{ playbook_dir }}/../.."
-    app: "{{ stage.path }}/Gramwave.app/Contents"
+    app: "{{ stage.path }}/gramwave/Gramwave.app/Contents"
     executable: "{{ stage.path + '/bin/gramwave' if linux else app + '/MacOS/gramwave' }}"
   tasks:
     - name: Allocate a package staging directory
@@ -91,7 +91,7 @@
 
         - name: Publish the archive layout
           ansible.builtin.command:
-            argv: "{{ ['tar', '-czf', source + '/gramwave-' + platform + '.tar.gz', '-C', stage.path] + (['bin', 'share'] if linux else ['Gramwave.app']) }}"
+            argv: "{{ ['tar', '-czf', source + '/gramwave-' + platform + '.tar.gz', '-C', stage.path] + (['bin', 'share'] if linux else ['gramwave']) }}"
       always:
         - name: Remove the staging directory
           ansible.builtin.file:
