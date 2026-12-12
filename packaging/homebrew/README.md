@@ -29,9 +29,9 @@ ldd "$check_dir/bin/gramwave"
 On macOS, install `openssl@3` through Homebrew and run:
 
 ```sh
-codesign --verify --deep --strict "$check_dir/Gramwave.app"
-"$check_dir/Gramwave.app/Contents/MacOS/gramwave" --version
-"$check_dir/Gramwave.app/Contents/MacOS/gramwave" --demo
+codesign --verify --deep --strict "$check_dir/gramwave/Gramwave.app"
+"$check_dir/gramwave/Gramwave.app/Contents/MacOS/gramwave" --version
+"$check_dir/gramwave/Gramwave.app/Contents/MacOS/gramwave" --demo
 ```
 
 To check a Linux rehearsal installation before publishing, run the same Homebrew

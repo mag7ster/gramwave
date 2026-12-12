@@ -30,7 +30,11 @@ if [[ $mode == build ]]; then
   brew install --build-from-source "$formula"
   prefix=$(brew --prefix "$formula")
   if [[ $platform == macos-* ]]; then
-    tar -C "$prefix/libexec" -czf "$archive" Gramwave.app
+    stage=$(mktemp -d)
+    trap 'rm -rf "$stage"' EXIT
+    mkdir "$stage/gramwave"
+    cp -R "$prefix/libexec/Gramwave.app" "$stage/gramwave/"
+    tar -C "$stage" -czf "$archive" gramwave
   else
     tar -C "$prefix" -czf "$archive" bin/gramwave share
   fi
