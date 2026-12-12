@@ -1,51 +1,44 @@
-- name: Assemble verified release packages
+- name: Assemble verified release archives
   hosts: localhost
   connection: local
   gather_facts: false
   vars:
     ansible_python_interpreter: "{{ ansible_playbook_python }}"
-    work: "{{ lookup('ansible.builtin.env', 'WORK') }}"
-    release_tag: "{{ lookup('ansible.builtin.env', 'TAG') }}"
-    tap_snapshot: "{{ lookup('ansible.builtin.env', 'TAP_SNAPSHOT') }}"
-    targets: "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../homebrew-targets.json') | from_json }}"
-    tdlib_bottles: "{{ lookup('ansible.builtin.file', work ~ '/tdlib-bottles') }}"
+    work: "{{ lookup('env', 'WORK') }}"
+    dist: "{{ work }}/dist"
+    tag: "{{ lookup('env', 'TAG') }}"
+    packages:
+      linux-x86_64: desktop-linux-x86_64/gramwave-linux-x86_64.tar.gz
+      linux-arm64: desktop-linux-arm64/gramwave-linux-arm64.tar.gz
+      macos-arm64: desktop-macos-arm64/gramwave-macos-arm64.tar.gz
+      windows-x64: windows-x64/gramwave-windows-x64.exe
+      windows-arm64: windows-arm64/gramwave-windows-arm64.exe
   tasks:
-    - name: Require a tap snapshot and a TDLib build decision
-      ansible.builtin.assert:
-        that:
-          - work is match('^/')
-          - tap_snapshot is match('^[a-f0-9]{40}$')
-          - tdlib_bottles in ['true', 'false']
-
-    - name: Create the release and metadata directories
+    - name: Create the distribution directory
       ansible.builtin.file:
-        path: "{{ work }}/{{ item }}"
+        path: "{{ dist }}"
         state: directory
         mode: '0755'
-      loop: [dist, metadata]
 
-    - name: Verify the Gramwave bottle for every platform
-      ansible.builtin.include_tasks: stage-bottle.yml
-      vars:
-        formula: gramwave
-      loop: "{{ targets }}"
-      loop_control:
-        loop_var: target
-        label: "{{ target.arch }}"
-
-    - name: Verify the TDLib bottles when this release builds them
-      ansible.builtin.include_tasks: stage-bottle.yml
-      vars:
-        formula: gramwave-tdlib
-      when: tdlib_bottles == 'true'
-      loop: "{{ targets | selectattr('os', 'equalto', 'linux') | list }}"
-      loop_control:
-        loop_var: target
-        label: "{{ target.arch }}"
-
-    - name: Stage both Windows executables
+    - name: Collect every required verified archive
       ansible.builtin.file:
-        src: "{{ work }}/inputs/windows-{{ item }}/gramwave-windows-{{ item }}.exe"
-        path: "{{ work }}/dist/gramwave-windows-{{ item }}.exe"
+        src: "{{ work }}/inputs/{{ item.value }}"
+        path: "{{ dist }}/{{ item.value | basename }}"
         state: hard
-      loop: [x64, arm64]
+      loop: "{{ packages | dict2items }}"
+
+    - name: Hash the staged packages
+      ansible.builtin.stat:
+        path: "{{ dist }}/{{ item.value | basename }}"
+        checksum_algorithm: sha256
+      register: staged
+      loop: "{{ packages | dict2items }}"
+
+    - name: Write SHA256SUMS
+      ansible.builtin.copy:
+        dest: "{{ dist }}/SHA256SUMS"
+        mode: '0644'
+        content: |
+          {% for result in staged.results | sort(attribute='stat.path') %}
+          {{ result.stat.checksum }}  {{ result.stat.path | basename }}
+          {% endfor %}

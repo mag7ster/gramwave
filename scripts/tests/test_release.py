@@ -8,77 +8,30 @@ import unittest
 
 
 class ReleaseAssemblyTests(unittest.TestCase):
-    snapshot = "a" * 40
-
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.work = Path(directory.name)
-        (self.work / "tdlib-bottles").write_text("false\n")
-        for arch in ("x86_64_linux", "arm64_linux", "arm64_sequoia"):
-            source = self.work / "inputs" / f"homebrew-{arch}"
-            source.mkdir(parents=True)
-            filename = f"gramwave-1.0.0.{arch}.bottle.tar.gz"
-            bottle = source / filename
-            bottle.write_bytes(arch.encode())
-            recipe = {"mag7ster/gramwave/gramwave": {
-                "formula": {
-                    "path": "Library/Taps/mag7ster/homebrew-gramwave/Formula/gramwave.rb",
-                    "tap_git_revision": self.snapshot,
-                },
-                "bottle": {
-                    "root_url": "https://github.com/mag7ster/gramwave/releases/download/v1.0.0",
-                    "rebuild": 0,
-                    "tags": {arch: {"filename": filename, "sha256": hashlib.sha256(bottle.read_bytes()).hexdigest()}},
-                },
-            }}
-            (source / f"gramwave--1.0.0.{arch}.bottle.json").write_text(json.dumps(recipe))
-        for arch in ("x64", "arm64"):
-            source = self.work / "inputs" / f"windows-{arch}"
-            source.mkdir()
-            (source / f"gramwave-windows-{arch}.exe").write_bytes(arch.encode())
-
-    def assemble(self, snapshot=None):
-        return subprocess.run(
-            ["ansible-playbook", "-i", "localhost,", "packaging/release/assemble.yml"],
-            cwd=Path(__file__).resolve().parents[2], capture_output=True, text=True,
-            env={**os.environ, "WORK": str(self.work), "TAG": "v1.0.0",
-                 "TAP_SNAPSHOT": snapshot or self.snapshot, "ANSIBLE_NOCOWS": "1"},
-        )
-
-    def assert_rejected(self, error, snapshot=None):
-        result = self.assemble(snapshot)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(error, result.stdout + result.stderr)
-
-    def test_artifacts_are_collected_with_original_metadata(self):
-        result = self.assemble()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        dist = {file.name for file in (self.work / "dist").iterdir()}
-        self.assertEqual(len(dist), 5)
-        self.assertIn("gramwave-windows-arm64.exe", dist)
-        metadata = self.work / "metadata/gramwave-arm64_linux.json"
-        original, = (self.work / "inputs/homebrew-arm64_linux").glob("*.json")
-        self.assertEqual(json.loads(metadata.read_text()), json.loads(original.read_text()))
-
-    def test_differing_snapshot_fails_assembly(self):
-        self.assert_rejected("tap_git_revision", "b" * 40)
-
-    def test_missing_required_metadata_fails_assembly(self):
-        recipe, = (self.work / "inputs/homebrew-arm64_linux").glob("*.json")
-        metadata = json.loads(recipe.read_text())
-        del metadata["mag7ster/gramwave/gramwave"]["bottle"]["rebuild"]
-        recipe.write_text(json.dumps(metadata))
-        self.assert_rejected("rebuild")
-
-    def test_bad_checksum_fails_assembly(self):
-        bottle, = (self.work / "inputs/homebrew-arm64_linux").glob("*.tar.gz")
-        bottle.write_bytes(b"corrupt")
-        self.assert_rejected("Checksum mismatch")
-
-    def test_requested_tdlib_bottles_must_exist(self):
-        (self.work / "tdlib-bottles").write_text("true\n")
-        self.assert_rejected("gramwave-tdlib")
+    def test_checksums_require_every_release_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            files = {
+                "desktop-linux-x86_64": "gramwave-linux-x86_64.tar.gz",
+                "desktop-linux-arm64": "gramwave-linux-arm64.tar.gz",
+                "desktop-macos-arm64": "gramwave-macos-arm64.tar.gz",
+                "windows-x64": "gramwave-windows-x64.exe",
+                "windows-arm64": "gramwave-windows-arm64.exe",
+            }
+            paths = [work / "inputs" / artifact / filename for artifact, filename in files.items()]
+            command = ["ansible-playbook", "-i", "localhost,", "packaging/release/assemble.yml"]
+            env = {**os.environ, "WORK": directory, "TAG": "v1.0.0", "GITHUB_REPOSITORY": "owner/repo"}
+            for path in paths:
+                path.parent.mkdir(parents=True)
+                path.write_bytes(path.name.encode())
+            result = subprocess.run(command, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            manifest = (work / "dist/SHA256SUMS").read_text()
+            for path in paths:
+                self.assertIn(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}", manifest)
+            paths[1].unlink()
+            result = subprocess.run(command, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
 
 
 class GitHubReleaseTests(unittest.TestCase):
@@ -128,6 +81,7 @@ if name == "gh" and "--paginate" in sys.argv:
                  "REQUEST_LOG": str(self.log), "RELEASE_PAGES": json.dumps(pages),
                  "ANSIBLE_NOCOWS": "1"},
         )
+        self.assertTrue(self.log.exists(), result.stdout + result.stderr)
         return result, [json.loads(line) for line in self.log.read_text().splitlines()][1:]
 
     def test_retry_uploads_only_missing_draft_assets(self):

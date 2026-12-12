@@ -1,0 +1,104 @@
+- name: Package the native Gramwave binary
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    platform: "{{ lookup('env', 'PLATFORM') }}"
+    version: "{{ lookup('env', 'TAG') | regex_replace('^v', '') }}"
+    tdlib: "{{ lookup('env', 'GRAMWAVE_TDLIB_DIR') }}/lib"
+    linux: "{{ platform.startswith('linux-') }}"
+    source: "{{ playbook_dir }}/../.."
+    app: "{{ stage.path }}/gramwave/Gramwave.app/Contents"
+    executable: "{{ stage.path + '/bin/gramwave' if linux else app + '/MacOS/gramwave' }}"
+  tasks:
+    - name: Allocate a package staging directory
+      ansible.builtin.tempfile:
+        state: directory
+      register: stage
+
+    - name: Build and verify the archive
+      block:
+        - name: Create the package directories
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            mode: '0755'
+          loop: "{{ [stage.path + '/bin', stage.path + '/share/applications', stage.path + '/share/icons/hicolor/scalable/apps'] if linux else [app + '/MacOS', app + '/Frameworks', app + '/Resources'] }}"
+
+        - name: Stage the compiled executable
+          ansible.builtin.copy:
+            src: "{{ source }}/target/release/gramwave-dev"
+            dest: "{{ executable }}"
+            mode: '0755'
+
+        - name: Install Linux desktop files
+          ansible.builtin.copy:
+            src: "{{ source }}/assets/{{ item.file }}"
+            dest: "{{ stage.path }}/share/{{ item.destination }}"
+            mode: '0644'
+          loop:
+            - {file: gramwave.desktop, destination: applications/gramwave.desktop}
+            - {file: gramwave.svg, destination: icons/hicolor/scalable/apps/gramwave.svg}
+          when: linux
+
+        - name: Check Linux loader metadata
+          when: linux
+          block:
+            - name: Inspect the ELF dynamic section
+              ansible.builtin.command: {argv: [readelf, -d, "{{ executable }}"]}
+              register: elf
+              changed_when: false
+            - name: Require only the relative runtime path and pinned TDLib
+              ansible.builtin.assert:
+                that:
+                  - elf.stdout is search('RUNPATH.*:\s*\[\$ORIGIN/\.\./lib\]')
+                  - elf.stdout is search('NEEDED.*\[libtdjson\.so\.1\.8\.61\]')
+                  - "'(RPATH)' not in elf.stdout"
+
+        - name: Prepare the macOS bundle
+          when: not linux
+          block:
+            - name: Write the app metadata
+              ansible.builtin.template:
+                src: Info.plist.j2
+                dest: "{{ app }}/Info.plist"
+                mode: '0644'
+            - name: Stage the existing Gramwave icon in macOS format
+              ansible.builtin.copy:
+                src: "{{ source }}/assets/gramwave.icns"
+                dest: "{{ app }}/Resources/gramwave.icns"
+                mode: '0644'
+            - name: Stage TDLib
+              ansible.builtin.copy:
+                src: "{{ tdlib }}/libtdjson.1.8.61.dylib"
+                dest: "{{ app }}/Frameworks/libtdjson.1.8.61.dylib"
+                mode: '0755'
+            - name: Remove the build directory from the loader path
+              ansible.builtin.command:
+                argv: [install_name_tool, -delete_rpath, "{{ tdlib }}", "{{ executable }}"]
+            - name: Sign the library and application bundle
+              ansible.builtin.command:
+                argv: [codesign, --force, --sign, '-', "{{ item }}"]
+              loop: ["{{ app }}/Frameworks/libtdjson.1.8.61.dylib", "{{ app | dirname }}"]
+            - name: Verify the application signature
+              ansible.builtin.command:
+                argv: [codesign, --verify, --deep, --strict, "{{ app | dirname }}"]
+              changed_when: false
+
+        - name: Start the staged binary
+          ansible.builtin.command:
+            argv: ["{{ executable }}", --version]
+          environment: "{{ {'LD_LIBRARY_PATH': tdlib} if linux else {} }}"
+          register: smoke
+          changed_when: false
+          failed_when: smoke.rc != 0 or smoke.stdout != 'gramwave ' + version
+
+        - name: Publish the archive layout
+          ansible.builtin.command:
+            argv: "{{ ['tar', '-czf', source + '/gramwave-' + platform + '.tar.gz', '-C', stage.path] + (['bin', 'share'] if linux else ['gramwave']) }}"
+      always:
+        - name: Remove the staging directory
+          ansible.builtin.file:
+            path: "{{ stage.path }}"
+            state: absent

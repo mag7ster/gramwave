@@ -19,7 +19,15 @@ on:
       windows-only:
         type: boolean
         default: false
+      matrix-only:
+        type: boolean
+        default: false
+      desktop-target:
+        type: string
+        default: all
     outputs:
+      desktop:
+        value: ${{ jobs.targets.outputs.desktop }}
       windows:
         value: ${{ jobs.targets.outputs.windows }}
 
@@ -42,6 +50,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       native: ${{ steps.matrix.outputs.native }}
+      desktop: ${{ steps.matrix.outputs.desktop }}
       windows: ${{ steps.matrix.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -51,15 +60,20 @@ jobs:
       - name: Select native targets
         id: matrix
         env:
+          DESKTOP_TARGET: ${{ inputs.desktop-target }}
           WINDOWS_ONLY: ${{ inputs.windows-only }}
         run: |
           targets=packaging/native-targets.json
           native=$(jq -ce --arg windows "$WINDOWS_ONLY" 'map(select($windows != "true" or .os == "windows"))' "$targets")
           windows=$(jq -ce 'map(select(.os == "windows"))' "$targets")
+          desktop=$(jq -ce --arg target "$DESKTOP_TARGET" '
+            map(select(.os != "windows" and ($target == "" or $target == "all" or .os == $target)))' "$targets")
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
           echo "native=$native" >> "$GITHUB_OUTPUT"
           echo "windows=$windows" >> "$GITHUB_OUTPUT"
 
   native:
+    if: inputs.matrix-only != true
     needs: targets
     name: Native (${{ matrix.name }})
     runs-on: ${{ matrix.runner }}

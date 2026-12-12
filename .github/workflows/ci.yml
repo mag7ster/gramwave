@@ -77,60 +77,12 @@ jobs:
         with:
           ref: ${{ github.workflow_sha }}
           persist-credentials: false
-      - name: Check the Homebrew playbook
-        run: ansible-playbook -i localhost, packaging/homebrew/bottles.yml --syntax-check
+      - name: Check the native packaging playbook
+        run: ansible-playbook -i localhost, packaging/release/desktop.yml --syntax-check
       - name: Check Windows TDLib build presets
         run: cmake --list-presets=all -S packaging/windows-tdlib
       - name: Test release assembly and publication
         run: python3 -B -m unittest discover -s scripts/tests
-      - name: Prepare a formula update and two local taps
-        env:
-          GIT_AUTHOR_NAME: Fixture
-          GIT_AUTHOR_EMAIL: fixture@example.com
-          GIT_COMMITTER_NAME: Fixture
-          GIT_COMMITTER_EMAIL: fixture@example.com
-        working-directory: ${{ runner.temp }}
-        run: |
-          git init -q -b main source-tap
-          mkdir source-tap/Formula
-          echo before > source-tap/Formula/gramwave.rb
-          git -C source-tap add Formula
-          git -C source-tap commit -qm base
-          git clone -q source-tap available-tap
-          git clone -q source-tap conflicted-tap
-          echo docs > available-tap/README.md
-          git -C available-tap add README.md
-          git -C available-tap commit -qm docs
-          echo concurrent > conflicted-tap/Formula/gramwave.rb
-          git -C conflicted-tap commit -qam 'Concurrent formula edit'
-          echo after > source-tap/Formula/gramwave.rb
-          git -C source-tap commit -qam 'Bottle Gramwave'
-          git -C source-tap bundle create ../tap.bundle -1 main
-      - name: Apply the formula update after a docs change
-        uses: ./.github/actions/apply-homebrew-update
-        with:
-          tap: ${{ runner.temp }}/available-tap
-          bundle: ${{ runner.temp }}/tap.bundle
-      - name: Retry the formula update
-        uses: ./.github/actions/apply-homebrew-update
-        with:
-          tap: ${{ runner.temp }}/available-tap
-          bundle: ${{ runner.temp }}/tap.bundle
-      - name: Attempt the update after a concurrent formula change
-        id: conflict
-        continue-on-error: true
-        uses: ./.github/actions/apply-homebrew-update
-        with:
-          tap: ${{ runner.temp }}/conflicted-tap
-          bundle: ${{ runner.temp }}/tap.bundle
-      - name: Verify the tap updates
-        working-directory: ${{ runner.temp }}
-        run: |
-          test "${{ steps.conflict.outcome }}" = failure
-          test "$(cat conflicted-tap/Formula/gramwave.rb)" = concurrent
-          test "$(cat available-tap/Formula/gramwave.rb)" = after
-          test "$(cat available-tap/README.md)" = docs
-          test "$(git -C available-tap rev-list --count HEAD)" = 3
 
   test:
     needs: changes
