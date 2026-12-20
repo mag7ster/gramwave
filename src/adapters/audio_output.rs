@@ -1199,65 +1199,58 @@ impl Owner {
                         Message::Shutdown => return,
                     }
                 }
-                match &message {
-                    Message::OutputError(id, kind, reason) => {
-                        if *id != sink_id || sink.is_none() {
-                            continue;
-                        }
-                        drop(sink.take());
-                        eprintln!(
-                            "timestamp_unix_ms={} component=audio operation=output_stream outcome=interrupted error_kind={kind:?}",
-                            unix_ms()
-                        );
-                        if let Some((request, _)) = self.promoting.take() {
-                            self.current.take();
-                            self.current_queued = None;
-                            self.next.take();
-                            self.resolving_next = false;
-                            events.push(PlaybackEvent::NextUnavailable(request));
-                        } else if let Some(current) = self.current.as_ref() {
-                            if *kind == CpalErrorKind::StreamInvalidated && !self.recovered_output {
-                                let checkpoint = self.checkpoint(current);
-                                let position = if self.snapshot.seeking {
-                                    self.snapshot.position
-                                } else {
-                                    checkpoint.unwrap_or(self.snapshot.position)
-                                };
-                                if !self.snapshot.paused {
-                                    self.snapshot.buffering = true;
-                                    *snapshot.lock().unwrap() =
-                                        (self.generation, self.snapshot, false);
-                                    wake.wake();
-                                }
-                                recovery = Some((
-                                    position,
-                                    current.seeking || current.prepared.is_some(),
-                                    checkpoint,
-                                ));
-                                recovery_error = Some(reason.clone());
-                                if pending_open.is_none() {
-                                    next_sink_id = next_sink_id.max(sink_id) + 1;
-                                    match start_open(
-                                        next_sink_id,
-                                        self.messages.clone(),
-                                        open.clone(),
-                                    ) {
-                                        Ok(attempt) => pending_open = Some(attempt),
-                                        Err(error) => open_error = Some(error),
-                                    }
-                                    timeout_reported = false;
-                                }
-                                eprintln!(
-                                    "timestamp_unix_ms={} component=audio operation=reopen_output outcome=pending error_kind={kind:?}",
-                                    unix_ms()
-                                );
-                            } else {
-                                self.fail(reason.clone(), &mut events);
-                            }
-                        }
+                if let Message::OutputError(id, kind, reason) = &message {
+                    if *id != sink_id || sink.is_none() {
                         continue;
                     }
-                    _ => {}
+                    drop(sink.take());
+                    eprintln!(
+                        "timestamp_unix_ms={} component=audio operation=output_stream outcome=interrupted error_kind={kind:?}",
+                        unix_ms()
+                    );
+                    if let Some((request, _)) = self.promoting.take() {
+                        self.current.take();
+                        self.current_queued = None;
+                        self.next.take();
+                        self.resolving_next = false;
+                        events.push(PlaybackEvent::NextUnavailable(request));
+                    } else if let Some(current) = self.current.as_ref() {
+                        if *kind == CpalErrorKind::StreamInvalidated && !self.recovered_output {
+                            let checkpoint = self.checkpoint(current);
+                            let position = if self.snapshot.seeking {
+                                self.snapshot.position
+                            } else {
+                                checkpoint.unwrap_or(self.snapshot.position)
+                            };
+                            if !self.snapshot.paused {
+                                self.snapshot.buffering = true;
+                                *snapshot.lock().unwrap() = (self.generation, self.snapshot, false);
+                                wake.wake();
+                            }
+                            recovery = Some((
+                                position,
+                                current.seeking || current.prepared.is_some(),
+                                checkpoint,
+                            ));
+                            recovery_error = Some(reason.clone());
+                            if pending_open.is_none() {
+                                next_sink_id = next_sink_id.max(sink_id) + 1;
+                                match start_open(next_sink_id, self.messages.clone(), open.clone())
+                                {
+                                    Ok(attempt) => pending_open = Some(attempt),
+                                    Err(error) => open_error = Some(error),
+                                }
+                                timeout_reported = false;
+                            }
+                            eprintln!(
+                                "timestamp_unix_ms={} component=audio operation=reopen_output outcome=pending error_kind={kind:?}",
+                                unix_ms()
+                            );
+                        } else {
+                            self.fail(reason.clone(), &mut events);
+                        }
+                    }
+                    continue;
                 }
                 if !self.apply(message, &mut events) {
                     return;

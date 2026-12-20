@@ -583,11 +583,12 @@ impl App {
                 });
             #[cfg(target_os = "macos")]
             if !header_visible {
-                let (rect, action) = application_menu(ui, true);
+                let (_rect, action) = application_menu(ui, true);
                 self.apply_application_menu(ui.ctx(), action);
                 #[cfg(test)]
-                ui.ctx()
-                    .data_mut(|data| data.insert_temp(egui::Id::new("test-navigation-menu"), rect));
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::new("test-navigation-menu"), _rect)
+                });
             }
         });
     }
@@ -599,6 +600,8 @@ impl App {
         dock: bool,
         header_visible: bool,
     ) -> Option<egui::Ui> {
+        #[cfg(target_os = "macos")]
+        let _ = header_visible;
         const PLAYLIST_MIN_WIDTH: f32 = 400.;
         const QUEUE_MIN_WIDTH: f32 = 250.;
         let reserve = PLAYLIST_MIN_WIDTH + QUEUE_MIN_WIDTH;

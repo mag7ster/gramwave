@@ -188,14 +188,19 @@ pub(super) fn queue_title_rect(inset: egui::Rect, center_y: f32) -> egui::Rect {
     )
 }
 
+#[derive(Clone, Copy)]
+struct QueueRowState {
+    past: bool,
+    current: bool,
+    reveal_action: bool,
+}
+
 fn queue_row_contents(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     track: &crate::Track,
     artwork: Option<egui::load::SizedTexture>,
-    past: bool,
-    current: bool,
-    reveal_action: bool,
+    state: QueueRowState,
     row_fill: egui::Color32,
     action_fill: egui::Color32,
 ) -> egui::Response {
@@ -204,12 +209,12 @@ fn queue_row_contents(
     let cover = queue_cover_rect(rect);
     let cover_pos = cover.min;
     let mut cover_ui = ui.new_child(egui::UiBuilder::new().max_rect(cover));
-    if past {
+    if state.past {
         cover_ui.multiply_opacity(0.62);
     }
     art(&mut cover_ui, &track.title, artwork, 44.);
     let palette = design::colors(ui);
-    if current {
+    if state.current {
         ui.painter().rect_filled(
             egui::Rect::from_center_size(
                 egui::pos2(rect.left() + 1.5, center_y),
@@ -236,9 +241,9 @@ fn queue_row_contents(
         let mut title_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
         title_ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
         let mut title = egui::RichText::new(&track.title);
-        if past {
+        if state.past {
             title = title.color(palette.muted);
-        } else if current {
+        } else if state.current {
             title = title.strong();
         }
         title_ui.add(
@@ -263,7 +268,7 @@ fn queue_row_contents(
         egui::pos2(inset.right() - 36., center_y - 18.),
         egui::Vec2::splat(36.),
     );
-    if reveal_action {
+    if state.reveal_action {
         let fade = egui::Rect::from_min_max(
             egui::pos2(action_rect.left() - 12., action_rect.top()),
             action_rect.right_bottom(),
@@ -275,7 +280,8 @@ fn queue_row_contents(
     let response = ui
         .scope(|ui| {
             let focus_id = ui.next_auto_id();
-            let action_visible = reveal_action || ui.memory(|memory| memory.has_focus(focus_id));
+            let action_visible =
+                state.reveal_action || ui.memory(|memory| memory.has_focus(focus_id));
             ui.place(
                 action_rect,
                 track_more_button(
@@ -638,9 +644,13 @@ impl App {
                         rect,
                         &track,
                         self.track_cover(ui.ctx(), &track),
-                        past,
-                        current,
-                        row_hovered || row.has_focus() || self.keyboard.targets(nav.pane, id),
+                        QueueRowState {
+                            past,
+                            current,
+                            reveal_action: row_hovered
+                                || row.has_focus()
+                                || self.keyboard.targets(nav.pane, id),
+                        },
                         fill,
                         action_fill,
                     );
@@ -797,9 +807,11 @@ impl App {
                         lifted.rect,
                         &track,
                         self.track_cover(ui.ctx(), &track),
-                        lifted.from < queue.past_len(),
-                        current,
-                        true,
+                        QueueRowState {
+                            past: lifted.from < queue.past_len(),
+                            current,
+                            reveal_action: true,
+                        },
                         palette.raised,
                         palette.raised,
                     );
