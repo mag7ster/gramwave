@@ -100,6 +100,8 @@ struct PlaylistScroll {
 
 impl App {
     fn playlist_menu(&mut self, ui: &mut egui::Ui, selected: usize, chat_id: i64, url: &str) {
+        ui.set_min_width(240.);
+        ui.set_max_width(280.);
         if ui
             .add_enabled(!self.demo, egui::Button::new(tr("Open source chat")))
             .clicked()
@@ -169,6 +171,10 @@ impl App {
                 ui.close();
             }
         });
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(egui::Id::new("test-playlist-menu-bounds"), ui.min_rect())
+        });
     }
 
     fn sort_playlist(&mut self, ui: &mut egui::Ui) {
@@ -186,13 +192,13 @@ impl App {
     }
 
     fn playlist_pin_action(&mut self, ui: &mut egui::Ui, chat_id: i64) {
-        let label = if self.state.view().chat_pins.contains(&chat_id) {
+        let label = if self.chat_is_pinned(chat_id) {
             tr("Unpin chat")
         } else {
             tr("Pin chat")
         };
         if ui.button(label).clicked() {
-            self.toggle_chat_pin(chat_id);
+            self.toggle_chat_pin_action(chat_id);
             ui.close();
         }
     }
@@ -970,6 +976,7 @@ impl App {
                                     None,
                                 );
                                 let contents = |ui: &mut egui::Ui, items: &mut MenuItems| {
+                                    ui.set_width(208.);
                                     ui.visuals_mut().override_text_color = Some(p.text);
                                     ui.visuals_mut().widgets.inactive.fg_stroke.color = p.text;
                                     if selected_row && self.selection.is_group() {

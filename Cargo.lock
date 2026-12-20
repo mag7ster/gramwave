@@ -1547,6 +1547,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastframe-dock"
+version = "0.15.4"
+source = "git+https://github.com/crmne/fastframe?tag=v0.15.4#8faf6f99ba782b22916a118c77d1a25d97d1414f"
+dependencies = [
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "windows 0.62.2",
+ "zbus",
+]
+
+[[package]]
 name = "fastframe-emoji"
 version = "0.15.4"
 source = "git+https://github.com/crmne/fastframe?tag=v0.15.4#8faf6f99ba782b22916a118c77d1a25d97d1414f"
@@ -2073,6 +2087,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "fast-socks5",
+ "fastframe-dock",
  "fastframe-emoji",
  "fastframe-fonts",
  "fastframe-i18n",
@@ -2122,6 +2137,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-sys 0.61.2",
  "winit",
+ "wsola",
 ]
 
 [[package]]
@@ -6652,6 +6668,15 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "wsola"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8149cd82a73bbde439d2b42a40a032de7dc28b1ec01919fcd0bd0456ecea75e6"
+dependencies = [
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "x11-dl"

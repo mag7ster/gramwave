@@ -52,6 +52,8 @@ impl PlaybackState {
 
 #[derive(Default)]
 pub struct PlaybackCore {
+    speed: f32,
+    last_speed: f32,
     pub(crate) state: PlaybackState,
     pub(crate) generation: u64,
     pub(crate) active: Option<Operation>,
@@ -84,6 +86,34 @@ pub(crate) struct PendingQueueRemoval {
 }
 
 impl PlaybackCore {
+    pub fn speed(&self) -> f32 {
+        if self.speed == 0. { 1. } else { self.speed }
+    }
+    pub fn speed_enabled(&self) -> bool {
+        self.speed() != 1.0
+    }
+    pub(crate) fn set_speed(&mut self, value: f32) -> f32 {
+        let value = ((value.clamp(0.5, 2.5) * 10.).round() / 10.).clamp(0.5, 2.5);
+        if value == 1.0 {
+            self.speed = 1.0;
+        } else {
+            self.speed = value;
+            self.last_speed = value;
+        }
+        self.speed
+    }
+    pub(crate) fn toggle_speed(&mut self) -> f32 {
+        if self.speed() == 1.0 {
+            self.speed = if self.last_speed == 0. {
+                1.5
+            } else {
+                self.last_speed
+            };
+        } else {
+            self.speed = 1.0;
+        }
+        self.speed
+    }
     pub fn state(&self) -> PlaybackState {
         self.state
     }
@@ -321,5 +351,19 @@ mod mutation_tests {
         assert!(delta.settings.unwrap().shuffle);
         assert!(delta.session.is_some());
         assert!(delta.tracks.is_empty() && delta.headers.is_empty() && delta.offline.is_none());
+    }
+
+    #[test]
+    fn playback_speed_toggle_remembers_last_non_normal_speed() {
+        let mut playback = PlaybackCore::default();
+        assert_eq!(playback.speed(), 1.);
+        assert!(!playback.speed_enabled());
+        assert_eq!(playback.toggle_speed(), 1.5);
+        assert_eq!(playback.toggle_speed(), 1.);
+        assert_eq!(playback.set_speed(1.), 1.);
+        assert_eq!(playback.toggle_speed(), 1.5);
+        assert_eq!(playback.set_speed(2.56), 2.5);
+        assert_eq!(playback.set_speed(1.), 1.);
+        assert_eq!(playback.toggle_speed(), 2.5);
     }
 }

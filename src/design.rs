@@ -1,7 +1,7 @@
 use eframe::egui;
 fastframe_icons::icons! {
  pub enum Icon {
-prefix:"gramwave-",directory:"../assets/",Play=>lucide "play",Pause=>lucide "pause",Next => "next",Previous => "previous",More=>lucide "ellipsis",Info=>lucide "info",Download => "download",Trash=>lucide "trash-2",Queue => "queue",Settings=>lucide "settings",Search=>lucide "search",Close=>lucide "x",Shuffle => "shuffle",Reverse => "reverse",Repeat => "repeat",Volume=>lucide "volume-2",Muted=>lucide "volume-x",Minimize=>lucide "minus",Maximize=>lucide "square",Restore=>lucide "copy"}
+prefix:"gramwave-",directory:"../assets/",Play=>lucide "play",Pause=>lucide "pause",Next => "next",Previous => "previous",More=>lucide "ellipsis",Pin=>lucide "pin",Unpin=>lucide "pin-off",Info=>lucide "info",Download => "download",Trash=>lucide "trash-2",Queue => "queue",Settings=>lucide "settings",Search=>lucide "search",Close=>lucide "x",Shuffle => "shuffle",Reverse => "reverse",Repeat => "repeat",Volume=>lucide "volume-2",Muted=>lucide "volume-x",Minimize=>lucide "minus",Maximize=>lucide "square",Restore=>lucide "copy"}
 }
 pub const ROW_HEIGHT: f32 = 60.;
 pub const HEADER_HEIGHT: f32 = 44.;
@@ -179,7 +179,14 @@ fn accent_button<'a>(
     })
     .inner
 }
-pub fn toggle(ui: &mut egui::Ui, icon: Icon, active: bool, badge: &str, hint: String) -> bool {
+pub fn toggle(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    active: bool,
+    badge: &str,
+    hint: String,
+    tooltip: Option<String>,
+) -> bool {
     let p = colors(ui);
     let response = ui
         .scope(|ui| {
@@ -199,6 +206,13 @@ pub fn toggle(ui: &mut egui::Ui, icon: Icon, active: bool, badge: &str, hint: St
             )
         })
         .inner;
+    if let Some(tooltip) = tooltip {
+        if response.enabled() {
+            response.clone().on_hover_text(tooltip);
+        } else {
+            response.clone().on_disabled_hover_text(tooltip);
+        }
+    }
     if active {
         if badge.is_empty() {
             ui.painter().circle_filled(

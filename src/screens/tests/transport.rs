@@ -264,10 +264,10 @@ fn volume_slider_contracts_before_disappearing() {
             .unwrap()
             .0
     };
-    h.size = egui::vec2(405., 125.);
+    h.size = egui::vec2(449., 125.);
     h.settle();
     let before = slider(&h.ctx);
-    h.size.x = 403.;
+    h.size.x = 425.;
     h.frame(vec![]);
     h.frame(vec![]);
     let frame = h.frame(vec![]);
@@ -279,14 +279,28 @@ fn volume_slider_contracts_before_disappearing() {
 #[test]
 fn compact_transport_volume_supports_drag_keyboard_and_mute() {
     let volume_id = egui::Id::new("test-volume");
-    for (width, height) in [(760., 190.), (820., 320.), (1200., 190.)] {
+    for (width, height) in [(420., 155.), (760., 190.), (820., 320.), (1200., 190.)] {
         let mut h = Harness::new();
         h.size = egui::vec2(width, height);
         h.settle();
-        let (slider, id): (egui::Rect, egui::Id) =
-            h.ctx.data(|data| data.get_temp(volume_id)).unwrap();
-        assert!(slider.right() <= width / 2. + 190.);
+        let Some((slider, id)): Option<(egui::Rect, egui::Id)> =
+            h.ctx.data(|data| data.get_temp(volume_id))
+        else {
+            assert_eq!((width, height), (420., 155.));
+            continue;
+        };
+        assert!(
+            slider.right() <= width / 2. + 210.,
+            "width {width}, slider {slider:?}"
+        );
         assert!(slider.bottom() <= height);
+        if (width, height) == (420., 155.) {
+            assert!(
+                slider.left() >= 0. && slider.right() <= width,
+                "slider escaped at 420pt: {slider:?}"
+            );
+            continue;
+        }
         h.pointer(slider.center(), true);
         let lower = slider.center() - egui::vec2(22., 0.);
         h.frame(vec![egui::Event::PointerMoved(lower)]);
@@ -305,6 +319,7 @@ fn compact_transport_volume_supports_drag_keyboard_and_mute() {
 
     let mut h = Harness::new();
     for size in [
+        egui::vec2(420., 155.),
         egui::vec2(320., 190.),
         crate::launch::MIN_WINDOW_SIZE.into(),
     ] {
@@ -339,6 +354,213 @@ fn focused_volume_slider_remains_keyboard_operable_after_resize() {
     h.key(egui::Key::ArrowRight);
     assert_eq!(h.app.state.view().volume, before + 1.);
     h.app.shutdown_core().unwrap();
+}
+
+#[test]
+fn speed_button_toggles_last_rate_and_presets_select_immediately() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1000., 500.);
+    h.settle();
+    let speed_id = egui::Id::new("test-speed");
+    let button = |h: &Harness| {
+        h.ctx
+            .data(|data| data.get_temp::<egui::Rect>(speed_id))
+            .unwrap()
+    };
+    assert_eq!(h.app.state.playback().speed(), 1.0);
+    h.frame(vec![egui::Event::PointerMoved(button(&h).center())]);
+    h.time += 1.;
+    h.frame(vec![]);
+    assert_eq!(menu_text(&mut h, "Right-click to choose").len(), 1);
+    assert!(menu_text(&mut h, "Playback speed · right-click to choose").is_empty());
+    h.click(button(&h).center());
+    assert_eq!(h.app.state.playback().speed(), 1.5);
+    assert!(h.app.state.playback().speed_enabled());
+    h.click(button(&h).center());
+    assert_eq!(h.app.state.playback().speed(), 1.0);
+    h.click(button(&h).center());
+    assert_eq!(h.app.state.playback().speed(), 1.5);
+
+    let rect = button(&h);
+    h.click_with(
+        rect.center(),
+        egui::PointerButton::Secondary,
+        egui::Modifiers::NONE,
+    );
+    h.settle();
+    let preset = menu_text(&mut h, "2x")[0];
+    let (popup_slider, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new("test-speed-slider")))
+        .unwrap();
+    let menu: egui::Rect = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new("test-speed-menu")))
+        .unwrap();
+    assert!(menu.width() < 300., "menu {menu:?}");
+    assert!((menu.center().x - rect.center().x).abs() < 1.);
+    assert!(popup_slider.width() > 120. && popup_slider.width() < 220.);
+    let presets: Vec<egui::Rect> = (0..5_usize)
+        .map(|index| {
+            h.ctx
+                .data(|data| data.get_temp(egui::Id::new(("test-speed-preset", index))))
+                .unwrap()
+        })
+        .collect();
+    for (index, rect) in presets.iter().enumerate() {
+        assert_eq!(rect.size(), egui::Vec2::splat(42.));
+        if let Some(previous) = index.checked_sub(1).map(|i| presets[i]) {
+            assert!((rect.left() - previous.right() - 8.).abs() < 0.1);
+            assert!((rect.center().y - previous.center().y).abs() < 0.1);
+        }
+    }
+    assert!((14. ..=20.).contains(&(rect.top() - popup_slider.bottom())));
+    h.click(preset);
+    assert_eq!(h.app.state.playback().speed(), 2.0);
+    assert!(h.app.state.playback().speed_enabled());
+
+    let one_x = menu_text(&mut h, "1x")[0];
+    h.click_with(one_x, egui::PointerButton::Primary, egui::Modifiers::NONE);
+    assert_eq!(h.app.state.playback().speed(), 1.0);
+    assert!(!h.app.state.playback().speed_enabled());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    let (slider, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new("test-speed-slider")))
+        .unwrap();
+    let start = egui::pos2(slider.left() + 6., slider.center().y);
+    h.click(start);
+    assert!((0.5..=0.6).contains(&h.app.state.playback().speed()));
+    assert!(h.app.state.playback().speed_enabled());
+    let drag_start = slider.center();
+    h.pointer(drag_start, true);
+    let minimum = egui::pos2(slider.left() + 0.1, slider.center().y);
+    h.frame(vec![egui::Event::PointerMoved(minimum)]);
+    assert_eq!(h.app.state.playback().speed(), 0.5);
+    let mid = egui::pos2(slider.left() + slider.width() * 0.55, slider.center().y);
+    h.frame(vec![egui::Event::PointerMoved(mid)]);
+    assert_eq!(h.app.state.playback().speed(), 1.6);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    let one_x = egui::pos2(slider.left() + slider.width() * 0.25, slider.center().y);
+    h.frame(vec![egui::Event::PointerMoved(one_x)]);
+    assert_eq!(h.app.state.playback().speed(), 1.0);
+    assert!(!h.app.state.playback().speed_enabled());
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    let right = egui::pos2(slider.right() - 2., slider.center().y);
+    h.frame(vec![egui::Event::PointerMoved(right)]);
+    assert_eq!(h.app.state.playback().speed(), 2.5);
+    h.pointer(right, false);
+    let before = button(&h);
+    h.app.execute(AppCommand::SetPlaybackSpeed(2.5));
+    h.settle();
+    let after = button(&h);
+    assert_eq!(
+        before, after,
+        "speed label should not move or resize its slot"
+    );
+    let frame = h.frame(vec![]);
+    let speed_label = frame
+        .shapes
+        .iter()
+        .find_map(|painted| match &painted.shape {
+            egui::Shape::Text(text) if text.galley.text() == "2.5x" => {
+                Some(text.visual_bounding_rect())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(after.contains_rect(speed_label));
+    h.size.x = crate::launch::MIN_WINDOW_SIZE[0];
+    h.ctx.data_mut(|data| data.remove::<egui::Rect>(speed_id));
+    h.settle();
+    assert!(
+        h.ctx
+            .data(|data| data.get_temp::<egui::Rect>(speed_id))
+            .is_none()
+    );
+}
+
+#[test]
+fn speed_button_sits_after_repeat_inside_transport_at_wide_and_narrow_widths() {
+    let mut slot_gap = None;
+    for (width, height) in [(1717., 500.), (820., 500.), (820., 190.), (760., 190.)] {
+        let mut h = Harness::new();
+        h.size = egui::vec2(width, height);
+        h.settle();
+        let speed = h
+            .ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("test-speed")))
+            .unwrap();
+        let repeat = h
+            .ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("test-repeat")))
+            .unwrap();
+        let gap = speed.left() - repeat.right();
+        assert!(gap > 0. && gap < 16., "width {width}: {repeat:?} {speed:?}");
+        assert!(slot_gap.is_none_or(|previous: f32| (previous - gap).abs() < 0.1));
+        slot_gap = Some(gap);
+        assert!((speed.center().y - repeat.center().y).abs() < 0.1);
+        assert!(
+            speed.left() < width && speed.right() <= width,
+            "width {width}: {speed:?}"
+        );
+        if width == 760. {
+            h.app.execute(AppCommand::SetPlaybackSpeed(2.5));
+            h.settle();
+            let active = h
+                .ctx
+                .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("test-speed")))
+                .unwrap();
+            assert_eq!(speed, active);
+            let frame = h.frame(vec![]);
+            let label = frame
+                .shapes
+                .iter()
+                .find_map(|painted| match &painted.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "2.5x" => {
+                        Some(text.visual_bounding_rect())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(
+                active.contains_rect(label),
+                "label {label:?}, button {active:?}"
+            );
+        }
+    }
+
+    let mut h = Harness::new();
+    h.size = egui::vec2(1717., 500.);
+    h.settle();
+    let speed = h
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("test-speed")))
+        .unwrap();
+    h.click_with(
+        speed.center(),
+        egui::PointerButton::Secondary,
+        egui::Modifiers::NONE,
+    );
+    h.settle();
+    let (slider, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new("test-speed-slider")))
+        .unwrap();
+    assert!(
+        slider.bottom() <= speed.top(),
+        "popup {slider:?}, button {speed:?}"
+    );
+
+    let mut h = Harness::new();
+    h.size = crate::launch::MIN_WINDOW_SIZE.into();
+    h.ctx
+        .data_mut(|data| data.remove::<egui::Rect>(egui::Id::new("test-speed")));
+    h.settle();
+    let speed = h
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("test-speed")));
+    assert!(speed.is_none());
 }
 
 #[test]
@@ -576,6 +798,11 @@ fn clicking_time_toggles_remaining_hours_without_seeking_or_moving_the_rail() {
     h.settle();
     let (rail, _) = h.app.test_seek.unwrap();
     let elapsed = menu_text(&mut h, "0:05:12")[0];
+    h.frame(vec![egui::Event::PointerMoved(elapsed)]);
+    h.time += 1.;
+    h.frame(vec![]);
+    assert!(menu_text(&mut h, "Show remaining time").is_empty());
+    assert!(menu_text(&mut h, "Show elapsed time").is_empty());
     h.click(elapsed);
     let remaining = menu_text(&mut h, "−1:02:48")[0];
     assert_eq!(menu_text(&mut h, "1:08:00").len(), 1);
@@ -616,5 +843,22 @@ fn reverse_button_turns_the_queue_around_the_playing_track() {
                 .collect::<Vec<_>>(),
             expected
         );
+    }
+}
+
+#[test]
+fn reverse_queue_tooltip_shows_for_enabled_and_disabled_control() {
+    for count in [1, 2] {
+        let mut h = queue_harness(count);
+        h.size = egui::vec2(1240., 800.);
+        h.settle();
+        let rect = h
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("test-reverse-queue")))
+            .unwrap();
+        h.frame(vec![egui::Event::PointerMoved(rect.center())]);
+        h.time += 1.;
+        let output = (0..5).map(|_| h.frame(vec![])).collect::<Vec<_>>();
+        assert!(output.iter().flat_map(|frame| &frame.shapes).any(|painted| matches!(&painted.shape, egui::Shape::Text(text) if text.galley.text() == "Reverse queue order")));
     }
 }

@@ -15,7 +15,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{runtime::Handle, sync::Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -25,6 +25,14 @@ mod resample;
 type OutputFormat = (NonZeroU16, NonZeroU32);
 
 const POLL: Duration = Duration::from_millis(10);
+const OUTPUT_OPEN_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn unix_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
 
 pub(crate) struct Player {
     messages: mpsc::Sender<Message>,
@@ -43,28 +51,154 @@ enum Message {
     Shutdown,
 }
 
+struct OpenAttempt<T> {
+    id: u64,
+    started: Instant,
+    result: mpsc::Receiver<Result<(Mixer, OutputFormat, T), String>>,
+    worker: thread::JoinHandle<()>,
+}
+
+fn start_open<T, F>(
+    id: u64,
+    messages: mpsc::Sender<Message>,
+    open: Arc<Mutex<F>>,
+) -> Result<OpenAttempt<T>, String>
+where
+    T: Send + 'static,
+    F: FnMut(mpsc::Sender<Message>, u64) -> Result<(Mixer, OutputFormat, T), String>
+        + Send
+        + 'static,
+{
+    let started = Instant::now();
+    let (send, result) = mpsc::channel();
+    let worker = thread::Builder::new()
+        .name("gramwave-audio-open".into())
+        .spawn(move || {
+            let result = (open.lock().unwrap())(messages, id);
+            let _ = send.send(result);
+        })
+        .map_err(|error| error.to_string())?;
+    Ok(OpenAttempt {
+        id,
+        started,
+        result,
+        worker,
+    })
+}
+
+fn output_error_callback(
+    messages: mpsc::Sender<Message>,
+    sink_id: u64,
+) -> impl FnMut(rodio::cpal::Error) + Clone + Send + 'static {
+    let mut report = Some(messages);
+    move |error| {
+        if !matches!(
+            error.kind(),
+            CpalErrorKind::Xrun | CpalErrorKind::DeviceChanged
+        ) && let Some(messages) = report.take()
+        {
+            let _ = messages.send(Message::OutputError(
+                sink_id,
+                error.kind(),
+                error.to_string(),
+            ));
+        }
+    }
+}
+
+fn take_deferred_load(commands: &mut Vec<Message>) -> Option<Message> {
+    let index = commands.iter().position(|message| {
+        matches!(message, Message::Command(_, _, PlayerCommand::Load { .. }))
+    })?;
+    Some(commands.remove(index))
+}
+
 impl Player {
     pub(crate) fn new(wake: Waker, runtime: Handle) -> Result<Self, String> {
-        Self::start(wake, runtime, |messages, sink_id| {
-            // CPAL can report the same poll error until the sink is dropped.
-            let mut report = Some(messages);
-            let mut output = DeviceSinkBuilder::from_default_device()
-                .map_err(|e| e.to_string())?
-                .with_error_callback(move |error| {
-                    if !matches!(
-                        error.kind(),
-                        CpalErrorKind::Xrun | CpalErrorKind::DeviceChanged
-                    ) && let Some(messages) = report.take()
-                    {
-                        let _ = messages.send(Message::OutputError(
-                            sink_id,
-                            error.kind(),
-                            error.to_string(),
-                        ));
+        Self::start(wake, runtime, true, |messages, sink_id| {
+            // shortcut: restore from_default_device() once PipeWire a2386d0f reaches supported systems and removes the cold-probe delay.
+            #[cfg(target_os = "linux")]
+            let mut output = {
+                use rodio::cpal::traits::HostTrait;
+                let selection = Instant::now();
+                let device = rodio::cpal::default_host()
+                    .default_output_device()
+                    .ok_or_else(|| "No default audio output device".to_owned())?;
+                eprintln!(
+                    "timestamp_unix_ms={} component=audio operation=select_output_device outcome=ready elapsed_ms={}",
+                    unix_ms(),
+                    selection.elapsed().as_millis()
+                );
+                let started = Instant::now();
+                match DeviceSinkBuilder::default()
+                    .with_device(device.clone())
+                    .with_channels(NonZeroU16::new(2).unwrap())
+                    .with_sample_rate(NonZeroU32::new(48_000).unwrap())
+                    .with_sample_format(rodio::cpal::SampleFormat::F32)
+                    .with_error_callback(output_error_callback(messages.clone(), sink_id))
+                    .open_stream()
+                {
+                    Ok(output) => {
+                        eprintln!(
+                            "timestamp_unix_ms={} component=audio operation=open_preferred_output outcome=ready elapsed_ms={}",
+                            unix_ms(),
+                            started.elapsed().as_millis()
+                        );
+                        output
                     }
-                })
-                .open_sink_or_fallback()
-                .map_err(|e| e.to_string())?;
+                    Err(_) => {
+                        eprintln!(
+                            "timestamp_unix_ms={} component=audio operation=open_preferred_output outcome=failed elapsed_ms={} error_kind=unsupported_preferred_config",
+                            unix_ms(),
+                            started.elapsed().as_millis()
+                        );
+                        let probe = Instant::now();
+                        let builder = DeviceSinkBuilder::from_device(device).map_err(|_| {
+                            "Could not inspect default audio output device".to_owned()
+                        })?;
+                        eprintln!(
+                            "timestamp_unix_ms={} component=audio operation=probe_output_config outcome=ready elapsed_ms={}",
+                            unix_ms(),
+                            probe.elapsed().as_millis()
+                        );
+                        let fallback = Instant::now();
+                        let output = builder
+                            .with_error_callback(output_error_callback(messages, sink_id))
+                            .open_sink_or_fallback()
+                            .map_err(|_| "Could not open default audio output device".to_owned())?;
+                        eprintln!(
+                            "timestamp_unix_ms={} component=audio operation=open_fallback_output outcome=ready elapsed_ms={}",
+                            unix_ms(),
+                            fallback.elapsed().as_millis()
+                        );
+                        output
+                    }
+                }
+            };
+            #[cfg(not(target_os = "linux"))]
+            let mut output = {
+                let probe = Instant::now();
+                let builder = DeviceSinkBuilder::from_default_device().map_err(|_| {
+                    eprintln!("timestamp_unix_ms={} component=audio operation=probe_output_config outcome=failed elapsed_ms={} error_kind=device_probe_failed", unix_ms(), probe.elapsed().as_millis());
+                    "Could not inspect default audio output device".to_owned()
+                })?;
+                eprintln!(
+                    "timestamp_unix_ms={} component=audio operation=probe_output_config outcome=ready elapsed_ms={}",
+                    unix_ms(),
+                    probe.elapsed().as_millis()
+                );
+                let started = Instant::now();
+                let output = builder
+                    .with_error_callback(output_error_callback(messages, sink_id))
+                    .open_sink_or_fallback()
+                    .map_err(|_| "Could not open default audio output device".to_owned())?;
+                eprintln!(
+                    "timestamp_unix_ms={} component=audio operation=open_output_stream outcome=ready elapsed_ms={}",
+                    unix_ms(),
+                    started.elapsed().as_millis()
+                );
+                output
+            };
             output.log_on_drop(false);
             let format = (
                 output.config().channel_count(),
@@ -80,21 +214,21 @@ impl Player {
         mixer: Mixer,
         format: OutputFormat,
     ) -> Result<Self, String> {
-        Self::start(Waker::default(), runtime, move |_, _| {
+        Self::start(Waker::default(), runtime, false, move |_, _| {
             Ok((mixer.clone(), format, ()))
         })
     }
 
-    fn start<T: 'static>(
+    fn start<T: Send + 'static>(
         wake: Waker,
         runtime: Handle,
+        lazy_open: bool,
         mut open: impl FnMut(mpsc::Sender<Message>, u64) -> Result<(Mixer, OutputFormat, T), String>
         + Send
         + 'static,
     ) -> Result<Self, String> {
         let (messages, input) = mpsc::channel();
         let (notify, events) = mpsc::channel();
-        let (ready, opened) = mpsc::sync_channel(1);
         let worker_messages = messages.clone();
         let snapshot = Arc::new(Mutex::new((0, PlayerSnapshot::default(), true)));
         let values = snapshot.clone();
@@ -105,29 +239,33 @@ impl Player {
         let worker = thread::Builder::new()
             .name("gramwave-audio".into())
             .spawn(move || {
-                let (mixer, format, sink) = match open(worker_messages.clone(), 0) {
-                    Ok(output) => output,
-                    Err(error) => {
-                        let _ = ready.send(Err(error));
-                        return;
-                    }
-                };
-                if ready.send(Ok(())).is_ok() {
-                    Owner::new(
-                        mixer,
-                        format,
-                        runtime,
-                        worker_messages,
-                        playback_generation,
-                        playback_next_epoch,
-                    )
-                    .run(input, notify, values, wake, sink, open);
-                }
+                let (mixer, format, sink) = if lazy_open {
+                        let format = (
+                            NonZeroU16::new(2).unwrap(),
+                            NonZeroU32::new(48_000).unwrap(),
+                        );
+                        let (mixer, _) = rodio::mixer::mixer(format.0, format.1);
+                        (mixer, format, None)
+                    } else {
+                        match open(worker_messages.clone(), 0) {
+                            Ok((mixer, format, sink)) => (mixer, format, Some(sink)),
+                            Err(_) => {
+                                eprintln!("timestamp_unix_ms={} component=audio operation=open_output outcome=failed error_kind=device_open_failed", unix_ms());
+                                return;
+                            }
+                        }
+                    };
+                Owner::new(
+                    mixer,
+                    format,
+                    runtime,
+                    worker_messages,
+                    playback_generation,
+                    playback_next_epoch,
+                )
+                .run(input, notify, values, wake, sink, open);
             })
             .map_err(|e| e.to_string())?;
-        opened
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|e| e.to_string())??;
         Ok(Self {
             messages,
             worker: Some(worker),
@@ -151,6 +289,9 @@ impl PlayerBackend for Player {
             }
             PlayerCommand::Seek(seconds) if !seconds.is_finite() => {
                 return Err(AppError::Player("Invalid seek position".into()));
+            }
+            PlayerCommand::Speed(speed) if !speed.is_finite() || !(0.5..=2.5).contains(speed) => {
+                return Err(AppError::Player("Invalid playback speed".into()));
             }
             _ => {}
         }
@@ -266,6 +407,7 @@ struct Prepared {
 
 #[derive(Default)]
 struct Progress {
+    /// Source timeline time emitted to the device, in nanoseconds.
     played: AtomicU64,
     eof: AtomicBool,
     drained: AtomicBool,
@@ -277,6 +419,7 @@ struct Controls {
     next_epoch: Arc<AtomicU64>,
     paused: AtomicBool,
     volume: AtomicU32,
+    speed: Arc<AtomicU32>,
     promote: AtomicU64,
 }
 
@@ -284,6 +427,7 @@ struct Buffered {
     cancel: CancellationToken,
     progress: Arc<Progress>,
     ring: rtrb::Consumer<f32>,
+    timing: rtrb::Consumer<u64>,
 }
 
 struct OutputTrack {
@@ -370,7 +514,8 @@ impl Output {
             }
         }
         self.current.as_ref().is_some_and(|track| {
-            let ready = track.audio.ring.slots() >= usize::from(self.format.0.get());
+            let ready = track.audio.ring.slots() >= usize::from(self.format.0.get())
+                && track.audio.timing.slots() > 0;
             track.audio.progress.starved.store(!ready, Relaxed);
             ready
         })
@@ -390,7 +535,8 @@ impl Iterator for Output {
             let audio = &mut self.current.as_mut().unwrap().audio;
             let sample = audio.ring.pop().expect("PCM frame was available");
             if self.remaining == 0 {
-                audio.progress.played.fetch_add(1, Relaxed);
+                let elapsed = audio.timing.pop().expect("PCM timing was available");
+                audio.progress.played.fetch_add(elapsed, Relaxed);
             }
             Some(sample * f32::from_bits(self.controls.volume.load(Relaxed)))
         } else {
@@ -428,6 +574,7 @@ impl Owner {
             next_epoch,
             paused: AtomicBool::new(false),
             volume: AtomicU32::new(1f32.to_bits()),
+            speed: Arc::new(AtomicU32::new(1f32.to_bits())),
             promote: AtomicU64::new(0),
         });
         let (output, retired) = Self::connect_output(mixer, format, &controls);
@@ -494,6 +641,7 @@ impl Owner {
         let messages = self.messages.clone();
         let runtime = self.runtime.clone();
         let slots = self.slots.clone();
+        let speed = self.controls.speed.clone();
         self.runtime.spawn(async move {
             let slot = tokio::select! {
                 biased;
@@ -520,6 +668,7 @@ impl Owner {
                     job_promote,
                     format,
                     messages,
+                    speed,
                 )
             })
             .await;
@@ -655,6 +804,12 @@ impl Owner {
                         self.snapshot.volume = f64::from(volume);
                     }
                     PlayerCommand::Volume(_) => {}
+                    PlayerCommand::Speed(speed) if speed.is_finite() => {
+                        self.controls
+                            .speed
+                            .store(speed.clamp(0.5, 2.5).to_bits(), Relaxed);
+                    }
+                    PlayerCommand::Speed(_) => {}
                 }
             }
             Message::Ready(id, prepared) => {
@@ -706,8 +861,7 @@ impl Owner {
             .as_ref()
             .and_then(|ready| {
                 let played = ready.progress.played.load(Relaxed);
-                (played > 0)
-                    .then(|| ready.pcm.position + played as f64 / f64::from(self.format.1.get()))
+                (played > 0).then(|| ready.pcm.position + played as f64 / 1_000_000_000.)
             })
             .or(track.checkpoint)
     }
@@ -810,8 +964,7 @@ impl Owner {
                     let played = ready.progress.played.load(Relaxed);
                     self.snapshot.duration = ready.duration;
                     if played > 0 || self.snapshot.paused {
-                        let position =
-                            ready.pcm.position + played as f64 / f64::from(self.format.1.get());
+                        let position = ready.pcm.position + played as f64 / 1_000_000_000.;
                         self.snapshot.seeking = false;
                         self.snapshot.position = position;
                         self.snapshot.audio_position = Some(position);
@@ -843,26 +996,116 @@ impl Owner {
         );
     }
 
-    fn run<T>(
+    fn run<T: Send + 'static>(
         &mut self,
         input: mpsc::Receiver<Message>,
         notify: mpsc::Sender<(u64, PlaybackEvent)>,
         snapshot: Arc<Mutex<(u64, PlayerSnapshot, bool)>>,
         wake: Waker,
-        sink: T,
-        mut open: impl FnMut(mpsc::Sender<Message>, u64) -> Result<(Mixer, OutputFormat, T), String>,
+        sink: Option<T>,
+        open: impl FnMut(mpsc::Sender<Message>, u64) -> Result<(Mixer, OutputFormat, T), String>
+        + Send
+        + 'static,
     ) {
-        let mut sink = Some(sink);
+        let mut sink = sink;
         let mut sink_id = 0;
-        let mut reopen = |owner: &mut Self, sink_id: &mut u64| {
-            *sink_id += 1;
-            let (mixer, format, output) = open(owner.messages.clone(), *sink_id)?;
-            (owner.output, owner.retired) = Self::connect_output(mixer, format, &owner.controls);
-            owner.format = format;
-            Ok(output)
-        };
+        let open = Arc::new(Mutex::new(open));
+        let mut next_sink_id = 0;
+        let mut pending_open = None;
+        let mut deferred_commands = Vec::new();
+        let mut recovery = None;
+        let mut recovery_error = None;
+        let mut timeout_reported = false;
+        let mut initial_open_error = None;
+        let mut unavailable_error = None;
+        if sink.is_none() {
+            next_sink_id = 1;
+            match start_open(next_sink_id, self.messages.clone(), open.clone()) {
+                Ok(attempt) => pending_open = Some(attempt),
+                Err(error) => initial_open_error = Some(error),
+            }
+        }
         loop {
-            let first = if self.current.is_some() {
+            let mut open_error = initial_open_error.take();
+            if let Some(attempt) = pending_open.as_ref() {
+                match attempt.result.try_recv() {
+                    Ok(result) => {
+                        let attempt = pending_open.take().unwrap();
+                        let _ = attempt.worker.join();
+                        match result {
+                            Ok((mixer, format, output)) => {
+                                sink_id = attempt.id;
+                                (self.output, self.retired) =
+                                    Self::connect_output(mixer, format, &self.controls);
+                                self.format = format;
+                                sink = Some(output);
+                                recovery_error = None;
+                                eprintln!(
+                                    "timestamp_unix_ms={} component=audio operation=open_output outcome=ready elapsed_ms={}",
+                                    unix_ms(),
+                                    attempt.started.elapsed().as_millis()
+                                );
+                                if let Some((position, seeking, checkpoint)) = recovery.take()
+                                    && let Some(current) = self.current.take()
+                                {
+                                    self.recovered_output = true;
+                                    self.restart_current(current, position, seeking, checkpoint);
+                                }
+                            }
+                            Err(error) => open_error = Some(error),
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        pending_open.take();
+                        open_error = Some(
+                            "Audio output worker exited before initializing the device".into(),
+                        );
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            let mut events = Vec::new();
+            if let Some(error) = open_error.take() {
+                if let Some(Message::Command(generation, _, _)) =
+                    take_deferred_load(&mut deferred_commands)
+                {
+                    deferred_commands.clear();
+                    if generation == self.controls.generation.load(Relaxed) {
+                        self.set_generation(generation, &mut events);
+                        self.fail(error, &mut events);
+                    }
+                } else if recovery.take().is_some() {
+                    self.fail(
+                        recovery_error
+                            .take()
+                            .map(|reason| {
+                                format!("{reason}. Could not reopen audio output: {error}")
+                            })
+                            .unwrap_or_else(|| "Audio output could not be reopened".into()),
+                        &mut events,
+                    );
+                } else {
+                    unavailable_error = Some(error);
+                }
+            }
+            if sink.is_some() {
+                for command in std::mem::take(&mut deferred_commands) {
+                    if let Message::Command(generation, _, PlayerCommand::Load { .. }) = &command
+                        && *generation != self.controls.generation.load(Relaxed)
+                    {
+                        continue;
+                    }
+                    if !self.apply(command, &mut events) {
+                        return;
+                    }
+                }
+            }
+            let first = if !events.is_empty() {
+                None
+            } else if self.current.is_some()
+                || !deferred_commands.is_empty()
+                || pending_open.is_some()
+            {
                 match input.recv_timeout(POLL) {
                     Ok(message) => Some(message),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
@@ -874,17 +1117,98 @@ impl Owner {
                 };
                 Some(message)
             };
-            let mut events = Vec::new();
             let commanded = first.is_some();
             self.reconcile_output(&mut events);
             for message in first.into_iter().chain(input.try_iter()) {
+                if matches!(&message, Message::Shutdown) {
+                    return;
+                }
+                let load_generation = match &message {
+                    Message::Command(generation, _, PlayerCommand::Load { .. }) => {
+                        Some(*generation)
+                    }
+                    _ => None,
+                };
+                if let Some(generation) = load_generation.filter(|_| sink.is_none()) {
+                    if let Some(error) = unavailable_error.take() {
+                        self.set_generation(generation, &mut events);
+                        self.fail(error, &mut events);
+                        continue;
+                    }
+                    deferred_commands.clear();
+                    deferred_commands.push(message);
+                    recovery = None;
+                    recovery_error = None;
+                    timeout_reported = false;
+                    if pending_open.is_none() {
+                        next_sink_id = next_sink_id.max(sink_id) + 1;
+                        match start_open(next_sink_id, self.messages.clone(), open.clone()) {
+                            Ok(attempt) => pending_open = Some(attempt),
+                            Err(error) => open_error = Some(error),
+                        }
+                        timeout_reported = false;
+                    }
+                    if generation != self.generation {
+                        events.clear();
+                    }
+                    continue;
+                }
+                if matches!(message, Message::Command(_, _, PlayerCommand::Stop)) {
+                    deferred_commands.clear();
+                    recovery = None;
+                }
+                if sink.is_none() {
+                    match &message {
+                        Message::Command(generation, _, PlayerCommand::Seek(_)) => {
+                            if let Some(Message::Command(load_generation, _, _)) =
+                                deferred_commands.iter_mut().find(|queued| {
+                                    matches!(
+                                        queued,
+                                        Message::Command(_, _, PlayerCommand::Load { .. })
+                                    )
+                                })
+                            {
+                                *load_generation = *generation;
+                            }
+                            deferred_commands.push(message);
+                            continue;
+                        }
+                        Message::Command(
+                            _,
+                            _,
+                            PlayerCommand::Volume(_) | PlayerCommand::Speed(_),
+                        ) => {
+                            if !self.apply(message, &mut events) {
+                                return;
+                            }
+                            continue;
+                        }
+                        Message::Command(_, _, PlayerCommand::Stop) => {
+                            if !self.apply(message, &mut events) {
+                                return;
+                            }
+                            continue;
+                        }
+                        Message::Command(..) => {
+                            deferred_commands.push(message);
+                            continue;
+                        }
+                        Message::Ready(..) | Message::Failed(..) | Message::OutputError(..) => {
+                            continue;
+                        }
+                        Message::Shutdown => return,
+                    }
+                }
                 match &message {
                     Message::OutputError(id, kind, reason) => {
                         if *id != sink_id || sink.is_none() {
                             continue;
                         }
                         drop(sink.take());
-                        eprintln!("Audio output interrupted: {reason}");
+                        eprintln!(
+                            "timestamp_unix_ms={} component=audio operation=output_stream outcome=interrupted error_kind={kind:?}",
+                            unix_ms()
+                        );
                         if let Some((request, _)) = self.promoting.take() {
                             self.current.take();
                             self.current_queued = None;
@@ -905,47 +1229,91 @@ impl Owner {
                                         (self.generation, self.snapshot, false);
                                     wake.wake();
                                 }
-                                match reopen(self, &mut sink_id) {
-                                    Ok(output) => {
-                                        sink = Some(output);
-                                        self.recovered_output = true;
-                                        let current = self.current.take().unwrap();
-                                        let seeking = current.seeking || current.prepared.is_some();
-                                        self.restart_current(
-                                            current, position, seeking, checkpoint,
-                                        );
-                                        eprintln!("Audio output reopened");
+                                recovery = Some((
+                                    position,
+                                    current.seeking || current.prepared.is_some(),
+                                    checkpoint,
+                                ));
+                                recovery_error = Some(reason.clone());
+                                if pending_open.is_none() {
+                                    next_sink_id = next_sink_id.max(sink_id) + 1;
+                                    match start_open(
+                                        next_sink_id,
+                                        self.messages.clone(),
+                                        open.clone(),
+                                    ) {
+                                        Ok(attempt) => pending_open = Some(attempt),
+                                        Err(error) => open_error = Some(error),
                                     }
-                                    Err(error) => {
-                                        let error = format!(
-                                            "{reason}. Could not reopen audio output: {error}"
-                                        );
-                                        eprintln!("{error}");
-                                        self.fail(error, &mut events);
-                                    }
+                                    timeout_reported = false;
                                 }
+                                eprintln!(
+                                    "timestamp_unix_ms={} component=audio operation=reopen_output outcome=pending error_kind={kind:?}",
+                                    unix_ms()
+                                );
                             } else {
                                 self.fail(reason.clone(), &mut events);
                             }
                         }
                         continue;
                     }
-                    Message::Command(generation, _, PlayerCommand::Load { .. })
-                        if sink.is_none() =>
-                    {
-                        match reopen(self, &mut sink_id) {
-                            Ok(output) => sink = Some(output),
-                            Err(error) => {
-                                self.set_generation(*generation, &mut events);
-                                self.fail(error, &mut events);
-                                continue;
-                            }
-                        }
-                    }
                     _ => {}
                 }
                 if !self.apply(message, &mut events) {
                     return;
+                }
+            }
+            if let Some(error) = open_error {
+                if let Some(Message::Command(generation, _, _)) =
+                    take_deferred_load(&mut deferred_commands)
+                {
+                    deferred_commands.clear();
+                    if generation == self.controls.generation.load(Relaxed) {
+                        self.set_generation(generation, &mut events);
+                        self.fail(error, &mut events);
+                    }
+                } else if recovery.take().is_some() {
+                    self.fail(
+                        recovery_error
+                            .take()
+                            .map(|reason| {
+                                format!("{reason}. Could not reopen audio output: {error}")
+                            })
+                            .unwrap_or_else(|| "Audio output could not be reopened".into()),
+                        &mut events,
+                    );
+                }
+            }
+            if !timeout_reported
+                && pending_open
+                    .as_ref()
+                    .is_some_and(|attempt| attempt.started.elapsed() >= OUTPUT_OPEN_TIMEOUT)
+            {
+                timeout_reported = true;
+                eprintln!(
+                    "timestamp_unix_ms={} component=audio operation=open_output outcome=timeout elapsed_ms={} timeout_ms={} error_kind=channel_timeout",
+                    unix_ms(),
+                    pending_open.as_ref().unwrap().started.elapsed().as_millis(),
+                    OUTPUT_OPEN_TIMEOUT.as_millis()
+                );
+                if let Some(Message::Command(generation, _, _)) =
+                    take_deferred_load(&mut deferred_commands)
+                {
+                    deferred_commands.clear();
+                    if generation == self.controls.generation.load(Relaxed) {
+                        self.set_generation(generation, &mut events);
+                        self.fail(
+                            crate::tr(
+                                "Audio output device initialization timed out. Try Play again.",
+                            ),
+                            &mut events,
+                        );
+                    }
+                } else if recovery.take().is_some() {
+                    self.fail(
+                        crate::tr("Audio output device initialization timed out. Try Play again."),
+                        &mut events,
+                    );
                 }
             }
             self.update(&mut events);
@@ -976,6 +1344,7 @@ fn decode(
     promote: Option<CancellationToken>,
     format: OutputFormat,
     messages: mpsc::Sender<Message>,
+    speed: Arc<AtomicU32>,
 ) -> Result<(), String> {
     let mut decoder = Decode::open(path, file.clone(), runtime, cancel.clone(), promote)
         .map_err(|e| e.to_string())?;
@@ -1027,13 +1396,15 @@ fn decode(
     let mut converted =
         rodio::conversions::ChannelCountConverter::new(mixed, mixed_channels, format.0);
     let channels = usize::from(format.0.get());
-    let (mut producer, ring) =
-        rtrb::RingBuffer::new(channels * (format.1.get() as usize / 5).max(1));
+    let frame_capacity = (format.1.get() as usize / 5).max(1);
+    let (mut producer, ring) = rtrb::RingBuffer::new(channels * frame_capacity);
+    let (mut timing_producer, timing) = rtrb::RingBuffer::new(frame_capacity);
     let progress = Arc::new(Progress::default());
     let source = Buffered {
         cancel: cancel.clone(),
         progress: progress.clone(),
         ring,
+        timing,
     };
     let mut chunk = Vec::with_capacity(channels * 256);
     let mut ready = Some(Prepared {
@@ -1043,20 +1414,109 @@ fn decode(
         progress: progress.clone(),
         file,
     });
+    let mut stretch = wsola::TimeStretch::new(format.1, format.0).map_err(|e| e.to_string())?;
+    let mut input = vec![0.; channels * (format.1.get() as usize / 10).max(1)];
+    let mut stretched = vec![0.; stretch.min_output_buff_size()];
+    let mut fallback = Vec::with_capacity(channels * (format.1.get() as usize / 5).max(1));
+    let mut stretched_once = false;
+    let mut stretching = false;
+    let mut stretched_tempo = 1.;
+    let (mut output_at, mut output_len) = (0, 0);
+    let mut draining = false;
     while !cancel.is_cancelled() {
-        let count = producer.slots().min(chunk.capacity()) / channels * channels;
+        let tempo = f32::from_bits(speed.load(Relaxed));
+        if tempo == 1.0 && !stretching {
+            let count = producer
+                .slots()
+                .min(timing_producer.slots() * channels)
+                .min(chunk.capacity())
+                / channels
+                * channels;
+            if count == 0 {
+                thread::sleep(POLL);
+                continue;
+            }
+            chunk.clear();
+            chunk.extend(converted.by_ref().take(count));
+            if chunk.is_empty() {
+                break;
+            }
+            producer
+                .push_entire_slice(&chunk)
+                .expect("PCM slots were available");
+            let frame_time = (1_000_000_000f64 / f64::from(format.1.get())) as u64;
+            for _ in 0..count / channels {
+                timing_producer
+                    .push(frame_time)
+                    .expect("timing slots were available");
+            }
+            if let Some(ready) = ready.take() {
+                messages
+                    .send(Message::Ready(id, ready))
+                    .map_err(|_| "Audio output is closed")?;
+            }
+            continue;
+        }
+        stretching = true;
+        stretch.set_tempo(tempo);
+        if output_at == output_len {
+            match stretch.pull(&mut stretched) {
+                Ok(count) if count > 0 => {
+                    stretched_tempo = tempo;
+                    stretched_once = true;
+                    fallback.clear();
+                    output_at = 0;
+                    output_len = count;
+                    continue;
+                }
+                Ok(_) => unreachable!(),
+                Err(wsola::Error::NotEnoughInput) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            if draining {
+                if !stretched_once && !fallback.is_empty() {
+                    stretched = std::mem::take(&mut fallback);
+                    stretched_tempo = 1.;
+                    output_at = 0;
+                    output_len = stretched.len();
+                    stretched_once = true;
+                    continue;
+                }
+                break;
+            }
+            input.clear();
+            input.extend(converted.by_ref().take(input.capacity()));
+            if input.is_empty() {
+                stretch.set_draining();
+                draining = true;
+            } else {
+                if fallback.capacity() - fallback.len() >= input.len() {
+                    fallback.extend_from_slice(&input);
+                }
+                stretch.push(&input);
+            }
+            continue;
+        }
+        let count = (producer.slots().min(chunk.capacity()) / channels * channels)
+            .min(timing_producer.slots() * channels)
+            .min(output_len - output_at);
         if count == 0 {
             thread::sleep(POLL);
             continue;
         }
         chunk.clear();
-        chunk.extend(converted.by_ref().take(count));
-        if chunk.is_empty() {
-            break;
-        }
+        chunk.extend_from_slice(&stretched[output_at..output_at + count]);
+        output_at += count;
         producer
             .push_entire_slice(&chunk)
             .expect("PCM slots were available");
+        let frame_time =
+            (f64::from(stretched_tempo) * 1_000_000_000. / f64::from(format.1.get())) as u64;
+        for _ in 0..count / channels {
+            timing_producer
+                .push(frame_time)
+                .expect("timing slots were available");
+        }
         if let Some(ready) = ready.take() {
             messages
                 .send(Message::Ready(id, ready))

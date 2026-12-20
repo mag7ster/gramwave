@@ -492,6 +492,15 @@ impl AppCore {
                 self.handle(CoreCommand::Volume(value));
                 effects.push(Effect::Player(PlayerCommand::Volume(self.state.volume)));
             }
+            AppCommand::TogglePlaybackSpeed => {
+                let speed = self.playback.toggle_speed();
+                effects.push(Effect::Player(PlayerCommand::Speed(speed)));
+            }
+            AppCommand::SetPlaybackSpeed(value) if value.is_finite() => {
+                let speed = self.playback.set_speed(value);
+                effects.push(Effect::Player(PlayerCommand::Speed(speed)));
+            }
+            AppCommand::SetPlaybackSpeed(_) => {}
             AppCommand::Shuffle(value) => {
                 self.queue_work.cancel_page();
                 self.handle(CoreCommand::Shuffle(value));

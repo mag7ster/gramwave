@@ -58,12 +58,19 @@ impl App {
                 session.timeline().len() > 1 || session.full_playlist_page_request().is_some();
             let active = session.playlist_order() == gramwave_domain::PlaylistOrder::OldestFirst;
             let hint = if active {
-                tr("Reverse on · Turn off")
+                tr("Reverse queue order · Reverse on · Turn off")
             } else {
-                tr("Reverse off · Turn on")
+                tr("Reverse queue order · Reverse off · Turn on")
             };
             let reverse = slot.add_enabled_ui(enabled, |ui| {
-                design::toggle(ui, Icon::Reverse, active, "", hint)
+                design::toggle(
+                    ui,
+                    Icon::Reverse,
+                    active,
+                    "",
+                    hint,
+                    Some(tr("Reverse queue order")),
+                )
             });
             #[cfg(test)]
             ui.ctx().data_mut(|data| {
@@ -96,6 +103,7 @@ impl App {
                 self.state.view().shuffle,
                 "",
                 shuffle_hint,
+                None,
             ) {
                 self.execute(AppCommand::Shuffle(!self.state.view().shuffle));
             }
@@ -160,9 +168,14 @@ impl App {
                     ""
                 },
                 hint,
+                None,
             ) {
                 self.execute(AppCommand::Repeat(self.state.view().repeat.next()));
             }
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(egui::Id::new("test-repeat"), button.min_rect());
+            });
         }
     }
 
@@ -178,6 +191,7 @@ impl App {
             } else {
                 tr("Queue closed · Open queue")
             },
+            None,
         ) {
             self.set_queue_panel_open(!open);
             ui.ctx().request_repaint();
@@ -207,18 +221,126 @@ impl App {
         }
     }
 
+    fn speed_control(&mut self, ui: &mut egui::Ui, point: egui::Pos2, opacity: f32) {
+        let playback = self.state.playback();
+        let speed = playback.speed();
+        let enabled = playback.speed_enabled();
+        let label = if enabled {
+            format!("{speed:.1}x")
+        } else {
+            "1x".into()
+        };
+        let mut slot = horizontal_slot(ui, "speed", point, egui::Vec2::splat(36.));
+        slot.multiply_opacity(opacity);
+        let p = design::colors(&slot);
+        let response = slot
+            .scope(|ui| {
+                ui.spacing_mut().button_padding = egui::vec2(3., 0.);
+                let widgets = &mut ui.visuals_mut().widgets;
+                widgets.inactive.weak_bg_fill = p.selected;
+                if enabled {
+                    widgets.hovered.weak_bg_fill = p.raised;
+                    widgets.active.weak_bg_fill = p.raised;
+                }
+                ui.add_sized(
+                    egui::Vec2::splat(36.),
+                    egui::Button::new(egui::RichText::new(label).size(12.).color(if enabled {
+                        p.accent
+                    } else {
+                        p.muted
+                    }))
+                    .frame_when_inactive(enabled)
+                    .sense(egui::Sense::click()),
+                )
+            })
+            .inner
+            .on_hover_text(tr("Right-click to choose"));
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr("Playback speed"))
+        });
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::new("test-speed"), response.rect));
+        if response.clicked() {
+            self.execute(AppCommand::TogglePlaybackSpeed);
+        }
+        let popup = egui::Popup::from_response(&response)
+            .align(egui::RectAlign::TOP)
+            .gap(6.)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .open_memory(
+                response
+                    .secondary_clicked()
+                    .then_some(egui::SetOpenCommand::Bool(true)),
+            );
+        popup.show(|ui| {
+            const PRESET_SIZE: f32 = 42.;
+            let menu_width = 5. * PRESET_SIZE + 4. * ui.spacing().item_spacing.x;
+            ui.set_width(menu_width);
+            ui.spacing_mut().button_padding = egui::vec2(4., 0.);
+            ui.horizontal(|ui| {
+                for (index, (preset, label)) in [
+                    (0.5_f32, "0.5x"),
+                    (1.0, "1x"),
+                    (1.2, "1.2x"),
+                    (1.5, "1.5x"),
+                    (2.0, "2x"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    #[cfg(not(test))]
+                    let _ = index;
+                    let active = enabled && (speed - preset).abs() < 0.001;
+                    let choice = design::choice_button(ui, active, |ink| {
+                        egui::Button::new(egui::RichText::new(label).color(ink))
+                            .min_size(egui::Vec2::splat(PRESET_SIZE))
+                    });
+                    #[cfg(test)]
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(egui::Id::new(("test-speed-preset", index)), choice.rect);
+                    });
+                    if choice.clicked() {
+                        self.execute(AppCommand::SetPlaybackSpeed(preset));
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(format!("{speed:.1}x"));
+                let mut step = ((speed - 0.5) * 10.).round().clamp(0., 20.) as f64;
+                let width = ui.available_width();
+                let slider = design::slider(ui, &mut step, 20., width, tr("Playback speed"), false);
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::new("test-speed-slider"), (slider.rect, slider.id));
+                });
+                if slider.changed() {
+                    self.execute(AppCommand::SetPlaybackSpeed(
+                        0.5 + step.round() as f32 / 10.,
+                    ));
+                }
+            });
+            #[cfg(test)]
+            ui.ctx().data_mut(|data| {
+                data.insert_temp(egui::Id::new("test-speed-menu"), ui.min_rect());
+            });
+        });
+    }
+
     fn transport(&mut self, ui: &mut egui::Ui, player: PlayerLayout, dock: bool, seek: f32) {
         let area = ui.available_rect_before_wrap();
         let width = area.width();
         let gap = ui.spacing().item_spacing.x;
         let button_slot = 36. + gap;
         let basic_width = 44. + 2. * button_slot;
+        let expanded = player == PlayerLayout::Full && width >= 798.;
         // On shrink, hide the volume slider, reverse, shuffle, repeat, then mute.
-        let [mute, repeat, shuffle, reverse] = [
+        let [mute, repeat, shuffle, reverse, speed] = [
             ("transport-mute", 1.),
             ("transport-repeat", 2.),
             ("transport-shuffle", 3.),
             ("transport-reverse", 4.),
+            ("transport-speed", 5.),
         ]
         .map(|(id, slots)| {
             let fits = basic_width + slots * button_slot;
@@ -230,12 +352,16 @@ impl App {
         let queue = if width >= 798. { queue } else { 0. };
         let queue_width = queue * button_slot;
         let left_width = (reverse + shuffle) * button_slot;
-        let play_width = basic_width + left_width + repeat * button_slot;
-        let available_slider = width - basic_width - 4. * button_slot - queue_width - gap;
-        let slider = layout_fraction(ui, "transport-volume", available_slider >= 72.);
-        let slider = if available_slider >= 28. { slider } else { 0. };
-        let compact_slider = available_slider.clamp(28., 104.);
+        let play_width = basic_width + left_width + (repeat + speed) * button_slot;
         let compact_buttons = play_width + queue_width + mute * button_slot;
+        let available_slider = width - basic_width - 5. * button_slot - queue_width - gap;
+        let slider = layout_fraction(ui, "transport-volume", available_slider >= 72.);
+        let slider = if available_slider >= 72. || slider > 0. {
+            slider
+        } else {
+            0.
+        };
+        let compact_slider = available_slider.clamp(28., 104.);
         let compact_width = compact_buttons + (gap + compact_slider) * slider;
         let slider_footprint = if slider > 0. {
             let slider_width = egui::lerp(28. ..=compact_slider, slider);
@@ -248,13 +374,12 @@ impl App {
             .max(0.);
 
         let seek_active = matches!(player, PlayerLayout::Mini | PlayerLayout::Full);
-        let expanded = player == PlayerLayout::Full && width >= 798.;
         let mut wide = layout_fraction(ui, "transport-wide", expanded);
         let metadata_width = ((width - 48.) * 0.25).clamp(60., 300.);
         let wide_left = 24. + metadata_width + gap;
         let wide_right = 144. + 56. * queue;
         let wide_center = width - 48. - metadata_width - wide_right - 24.;
-        if wide_center < basic_width + 2. * left_width.max(repeat * button_slot) {
+        if wide_center < basic_width + 2. * left_width.max((repeat + speed) * button_slot) {
             wide = 0.;
         }
         let center_left = wide * wide_left;
@@ -332,6 +457,17 @@ impl App {
             });
         }
         self.transport_buttons(ui, egui::pos2(play_x, play_y), reverse, shuffle, repeat);
+        if speed > 0. {
+            let point = egui::pos2(
+                play_x + 22. + button_slot + gap + button_slot * repeat,
+                play_y,
+            );
+            let rect = egui::Rect::from_min_size(point, egui::Vec2::splat(36.));
+            let viewport = ui.ctx().input(|input| input.content_rect());
+            if viewport.contains_rect(rect) {
+                self.speed_control(ui, point, speed);
+            }
+        }
         if queue > 0. {
             let point = egui::pos2(right_x, volume_y);
             let mut button = horizontal_slot(ui, "queue", point, egui::Vec2::splat(36.));
@@ -434,14 +570,20 @@ impl App {
                     }),
                 );
                 if can_toggle {
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            true,
+                            if self.show_remaining_time {
+                                tr("Show elapsed time")
+                            } else {
+                                tr("Show remaining time")
+                            },
+                        )
+                    });
                     response
                         .clone()
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(if self.show_remaining_time {
-                            tr("Show elapsed time")
-                        } else {
-                            tr("Show remaining time")
-                        });
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.clicked() {
                         self.show_remaining_time = !self.show_remaining_time;
                         ui.request_repaint();

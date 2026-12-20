@@ -2,6 +2,75 @@ use super::*;
 use crate::screens::queue::queue_cover_rect;
 use gramwave_domain::QueueEntryId;
 
+#[test]
+fn queue_title_geometry_does_not_change_when_the_action_is_revealed() {
+    for width in [360., 760., 1240.] {
+        let row = egui::Rect::from_min_size(egui::pos2(20., 40.), egui::vec2(width, 56.));
+        let inset = row.shrink2(egui::vec2(TRACK_ROW_PADDING, 6.));
+        let title = super::super::queue::queue_title_rect(inset, inset.center().y);
+        let menu = egui::Rect::from_min_size(
+            egui::pos2(inset.right() - 36., inset.center().y - 18.),
+            egui::Vec2::splat(36.),
+        );
+
+        assert_eq!(menu.right(), row.right() - TRACK_ROW_PADDING);
+        assert_eq!(menu.width(), 36.);
+        assert_eq!(title.right(), inset.right());
+        assert_eq!(title.width(), inset.width() - 52.);
+    }
+}
+
+#[test]
+fn queue_action_overlay_keeps_its_button_and_row_painted_across_hover_boundaries() {
+    let mut h = queue_harness(8);
+    let current = h.app.state.view().session.current().unwrap().entry_id;
+    let entry = *h
+        .app
+        .test_queue_rows
+        .keys()
+        .find(|entry| **entry != current)
+        .unwrap();
+    let (row, button, _) = h.app.test_queue_rows[&entry];
+    let title_point = egui::pos2(row.left() + 180., row.center().y);
+    let mut geometry = Vec::new();
+    let mut row_fills = Vec::new();
+    for point in [
+        None,
+        Some(title_point),
+        Some(button.center()),
+        Some(title_point),
+    ] {
+        let output =
+            h.frame(point.map_or_else(Vec::new, |point| vec![egui::Event::PointerMoved(point)]));
+        assert!(
+            !output.shapes.is_empty(),
+            "the queue row must paint on every transition frame"
+        );
+        let (painted_row, painted_button, _) = h.app.test_queue_rows[&entry];
+        geometry.push((painted_row, painted_button));
+        if point.is_some() {
+            let fill = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::epaint::Shape::Rect(rect) if rect.rect == row => Some(rect.fill),
+                _ => None,
+            });
+            row_fills.push(fill);
+        }
+    }
+    assert!(
+        row_fills.iter().all(Option::is_some),
+        "queue row background must be painted"
+    );
+    assert!(
+        geometry
+            .iter()
+            .all(|(painted_row, painted_button)| *painted_row == row && *painted_button == button)
+    );
+    assert!(
+        row_fills.windows(2).all(|fills| fills[0] == fills[1]),
+        "row hover fill must stay the same under the action"
+    );
+}
+
 fn queue_order(h: &Harness) -> Vec<QueueEntryId> {
     h.app
         .state
@@ -320,6 +389,15 @@ fn queue_menu_and_long_press_leave_playback_unchanged() {
     assert!(!egui::Popup::is_any_open(&h.ctx));
     h.click(menu.center());
     assert!(egui::Popup::is_any_open(&h.ctx));
+    let menu_bounds: egui::Rect = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new("test-queue-menu-bounds")))
+        .unwrap();
+    assert!(
+        menu_bounds.width() <= 180.,
+        "queue menu width: {}",
+        menu_bounds.width()
+    );
     h.key(egui::Key::Escape);
     assert!(!egui::Popup::is_any_open(&h.ctx));
     for pressed in [true, false] {

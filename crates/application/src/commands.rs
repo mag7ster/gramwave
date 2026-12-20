@@ -69,6 +69,8 @@ pub enum AppCommand {
     Previous,
     Pause(bool),
     Volume(f32),
+    TogglePlaybackSpeed,
+    SetPlaybackSpeed(f32),
     Shuffle(bool),
     Repeat(RepeatMode),
     Seek(f64),

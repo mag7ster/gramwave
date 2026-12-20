@@ -10,6 +10,53 @@ use std::{
 
 mod artwork;
 pub(crate) mod covers;
+pub(crate) struct PendingChatPin {
+    id: i64,
+    pinned: bool,
+}
+fn desktop_error_diagnostic(
+    component: &str,
+    operation: &str,
+    error: &gramwave_application::AppError,
+) -> Option<String> {
+    use gramwave_application::AppError;
+    let stage = |label: &str| match label {
+        "Telegram" | "Telegram RPC" => Some("telegram_request"),
+        "Message link" => Some("message_link"),
+        "Offline download" | "download" => Some("offline_download"),
+        "Audio shutdown" => Some("audio_shutdown"),
+        "Artwork" | "artwork" => Some("artwork"),
+        "System proxy listener" => Some("proxy_listener"),
+        "Downloaded media file" => Some("offline_media_file"),
+        "tasks" => Some("task_schedule"),
+        _ => None,
+    };
+    let (kind, context, telegram_code) = match error {
+        AppError::Cancelled => return None,
+        AppError::Timeout(label) => ("timeout", stage(label), None),
+        AppError::Overloaded(label) => ("overloaded", stage(label), None),
+        AppError::Unavailable(label) => ("unavailable", stage(label), None),
+        AppError::Storage(_) => ("storage", None, None),
+        AppError::Telegram { code, .. } => ("telegram", None, Some(*code)),
+        AppError::Player(_) => ("player", None, None),
+        AppError::Protocol(_) => ("protocol", None, None),
+        AppError::Panicked => ("task_panicked", None, None),
+    };
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let mut record = format!(
+        "timestamp_unix_ms={timestamp} component={component} operation={operation} outcome=failed error_kind={kind}"
+    );
+    if let Some(context) = context {
+        record.push_str(&format!(" context={context}"));
+    }
+    if let Some(code) = telegram_code {
+        record.push_str(&format!(" telegram_code={code}"));
+    }
+    Some(record)
+}
 pub(crate) enum Event {
     Noop,
     ConnectionInitialized {
@@ -132,6 +179,7 @@ pub(crate) struct DesktopApp {
     pub(crate) playlist_order: gramwave_domain::PlaylistOrder,
     pub(crate) chat_query: String,
     pub(crate) chat_search_active: bool,
+    pub(crate) pending_chat_pins: Vec<PendingChatPin>,
     pub(crate) image_wanted: Vec<i64>,
     pub(crate) custom_emoji: crate::emoji::CustomEmoji,
     pub(crate) track_wanted: Vec<Track>,
@@ -266,6 +314,7 @@ impl DesktopApp {
             opened_chat,
             chat_query: String::new(),
             chat_search_active: false,
+            pending_chat_pins: Vec::new(),
             image_wanted: Vec::new(),
             custom_emoji: Default::default(),
             track_wanted: Vec::new(),
@@ -699,10 +748,63 @@ impl DesktopApp {
     pub(crate) fn artwork_path(&self, id: i64) -> Option<&str> {
         self.state.library().artwork_path(id)
     }
+    pub(crate) fn report_error(
+        &mut self,
+        component: &str,
+        operation: &str,
+        error: &gramwave_application::AppError,
+    ) {
+        if let Some(record) = desktop_error_diagnostic(component, operation, error) {
+            eprintln!("{record}");
+            self.error = error.to_string();
+        }
+    }
     pub(crate) fn toggle_chat_pin(&mut self, id: i64) {
         self.core_command(gramwave_application::commands::AppCommand::ToggleChatPin(
             id,
         ));
+    }
+    pub(crate) fn chat_is_pinned(&self, id: i64) -> bool {
+        self.pending_chat_pins
+            .iter()
+            .find(|pin| pin.id == id)
+            .map_or_else(
+                || self.state.view().chat_pins.contains(&id),
+                |pin| pin.pinned,
+            )
+    }
+    pub(crate) fn toggle_chat_pin_in_search(&mut self, id: i64) {
+        let actual = self.state.view().chat_pins.contains(&id);
+        let current = self.chat_is_pinned(id);
+        let pinned = !current;
+        if pinned == actual {
+            self.pending_chat_pins.retain(|pin| pin.id != id);
+        } else if let Some(pending) = self.pending_chat_pins.iter_mut().find(|pin| pin.id == id) {
+            pending.pinned = pinned;
+        } else {
+            self.pending_chat_pins.push(PendingChatPin { id, pinned });
+        }
+    }
+    pub(crate) fn toggle_chat_pin_action(&mut self, id: i64) {
+        if self.chat_search_active {
+            self.toggle_chat_pin_in_search(id);
+        } else {
+            self.toggle_chat_pin(id);
+        }
+    }
+    pub(crate) fn set_chat_search_active(&mut self, active: bool) {
+        if self.chat_search_active && !active {
+            self.commit_search_chat_pins();
+        }
+        self.chat_search_active = active;
+    }
+    fn commit_search_chat_pins(&mut self) {
+        for pin in std::mem::take(&mut self.pending_chat_pins) {
+            let currently_pinned = self.state.view().chat_pins.contains(&pin.id);
+            if currently_pinned != pin.pinned {
+                self.toggle_chat_pin(pin.id);
+            }
+        }
     }
     pub(crate) fn process(&mut self, ctx: &egui::Context) -> usize {
         let mut processed = 0;
@@ -847,7 +949,7 @@ impl DesktopApp {
                 }
                 Event::Application(event) => self.core_event(event),
                 Event::Error(s) => {
-                    self.error = s.to_string();
+                    self.report_error("telegram", "message_link", &s);
                     self.error_retry = None;
                 }
                 Event::Link(s) => {
