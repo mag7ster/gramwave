@@ -6,6 +6,7 @@ pub(crate) use process::ProcessIdentity;
 use std::{path::PathBuf, sync::OnceLock};
 
 pub(crate) const MIN_WINDOW_SIZE: [f32; 2] = [220., 96.];
+pub(crate) const MACOS_MIN_WINDOW_SIZE: [f32; 2] = [340., 96.];
 
 #[derive(Clone, Debug, Default, Parser)]
 #[command(name = APP_ID, version, about)]

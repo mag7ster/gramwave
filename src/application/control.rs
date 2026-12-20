@@ -365,7 +365,7 @@ impl App {
                         .into_iter()
                         .any(|i| self.state.view().playlists[i].id == chat_id);
                 if from_search {
-                    self.chat_search_active = false;
+                    self.set_chat_search_active(false);
                     self.chat_query.clear();
                     self.pane = crate::screens::WorkspacePane::Playlist;
                     self.library_command(LibraryCommand::Search {
@@ -439,7 +439,7 @@ impl App {
             return Err(tr("Enter a chat name to search for"));
         }
         self.chat_query = query.to_owned();
-        self.chat_search_active = true;
+        self.set_chat_search_active(true);
         let search = self.state.library().search();
         if *self.state.auth().state() == AuthorizationState::Ready
             && (search.query != query || !search.sent)

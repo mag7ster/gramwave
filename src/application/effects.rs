@@ -392,7 +392,7 @@ impl App {
                         self.set_inline_notice(self.status.clone(), true);
                     }
                 }
-                Effect::Error(error) => self.error = error.to_string(),
+                Effect::Error(error) => self.report_error("application", "workflow", &error),
                 Effect::Persist(changes) => {
                     if let Some(db) = &self.db
                         && let Err(error) = db.apply((*changes).clone())

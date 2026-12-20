@@ -21,6 +21,52 @@ const TRACK_SCROLL_GUTTER: i8 = 12;
 const TRACK_ROW_PADDING: f32 = 4.;
 const CHAT_SEARCH_TRIGGER: &str = "chat-search-trigger";
 
+fn opaque_row_fill(row_fill: egui::Color32, panel_fill: egui::Color32) -> egui::Color32 {
+    let alpha = u16::from(row_fill.a());
+    let background = 255 - alpha;
+    egui::Color32::from_rgba_premultiplied(
+        (u16::from(row_fill.r()) + (u16::from(panel_fill.r()) * background + 127) / 255) as u8,
+        (u16::from(row_fill.g()) + (u16::from(panel_fill.g()) * background + 127) / 255) as u8,
+        (u16::from(row_fill.b()) + (u16::from(panel_fill.b()) * background + 127) / 255) as u8,
+        255,
+    )
+}
+
+fn paint_row_fade(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    row_fill: egui::Color32,
+    panel_fill: egui::Color32,
+) {
+    let opaque_fill = opaque_row_fill(row_fill, panel_fill);
+    let fade_right = (rect.left() + 12.).min(rect.right());
+    let fade = egui::Rect::from_min_max(rect.min, egui::pos2(fade_right, rect.bottom()));
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(fade.left_top(), egui::Color32::TRANSPARENT);
+    mesh.colored_vertex(fade.right_top(), opaque_fill);
+    mesh.colored_vertex(fade.right_bottom(), opaque_fill);
+    mesh.colored_vertex(fade.left_bottom(), egui::Color32::TRANSPARENT);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
+    if fade_right < rect.right() {
+        ui.painter().rect_filled(
+            egui::Rect::from_min_max(egui::pos2(fade_right, rect.top()), rect.max),
+            0.,
+            opaque_fill,
+        );
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn traffic_light_inset(macos: bool, fullscreen: bool, zoom: f32) -> f32 {
+    if macos && !fullscreen {
+        fastframe_titlebar::TRAFFIC_LIGHTS_WIDTH / zoom
+    } else {
+        0.
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
 pub(crate) enum WorkspacePane {
     Library,
@@ -182,6 +228,9 @@ fn search_field(
             egui::Id::new(CHAT_SEARCH_TRIGGER),
             egui::Sense::click(),
         );
+        if trigger.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
         trigger.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), tr("Find a chat"))
         });
@@ -363,6 +412,9 @@ impl App {
                 && !egui::Popup::is_any_open(&ctx),
         ) {
             if !dock {
+                if pane != WorkspacePane::Library {
+                    self.set_chat_search_active(false);
+                }
                 self.pane = pane;
             } else if pane == WorkspacePane::Queue {
                 self.set_queue_panel_open(true);
@@ -455,9 +507,20 @@ impl App {
 
     fn pane_switcher(&mut self, ui: &mut egui::Ui, header_visible: bool) {
         ui.horizontal(|ui| {
+            #[cfg(target_os = "macos")]
+            ui.add_space(traffic_light_inset(
+                true,
+                ui.input(|input| input.viewport().fullscreen.unwrap_or(false)),
+                ui.ctx().zoom_factor(),
+            ));
+            #[cfg(not(target_os = "macos"))]
             if !header_visible {
-                let (_, action) = application_menu(ui, true);
+                let (_rect, action) = application_menu(ui, true);
                 self.apply_application_menu(ui.ctx(), action);
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::new("test-navigation-menu"), _rect)
+                });
             }
             let p = design::colors(ui);
             egui::Frame::new()
@@ -498,6 +561,9 @@ impl App {
                             d.insert_temp(egui::Id::new(("test-pane", pane)), response.rect)
                         });
                         if response.clicked() {
+                            if pane != WorkspacePane::Library {
+                                self.set_chat_search_active(false);
+                            }
                             self.pane = pane;
                         }
                     }
@@ -515,6 +581,15 @@ impl App {
                     ui.painter()
                         .set(marker, egui::Shape::rect_filled(rect, 8., p.selected));
                 });
+            #[cfg(target_os = "macos")]
+            if !header_visible {
+                let (_rect, action) = application_menu(ui, true);
+                self.apply_application_menu(ui.ctx(), action);
+                #[cfg(test)]
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::new("test-navigation-menu"), _rect)
+                });
+            }
         });
     }
 
@@ -525,6 +600,8 @@ impl App {
         dock: bool,
         header_visible: bool,
     ) -> Option<egui::Ui> {
+        #[cfg(target_os = "macos")]
+        let _ = header_visible;
         const PLAYLIST_MIN_WIDTH: f32 = 400.;
         const QUEUE_MIN_WIDTH: f32 = 250.;
         let reserve = PLAYLIST_MIN_WIDTH + QUEUE_MIN_WIDTH;
@@ -539,11 +616,16 @@ impl App {
             .show_collapsible(root, &mut library_visible, |ui| {
                 if dock {
                     ui.take_available_width();
-                    if !header_visible {
-                        let (_, action) = application_menu(ui, true);
-                        self.apply_application_menu(ui.ctx(), action);
-                    }
+                    #[cfg(target_os = "macos")]
                     self.library_screen(ui, true);
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        if !header_visible {
+                            let (_, action) = application_menu(ui, true);
+                            self.apply_application_menu(ui.ctx(), action);
+                        }
+                        self.library_screen(ui, true);
+                    }
                 }
             });
         let queue_max = (root.available_width() - PLAYLIST_MIN_WIDTH).clamp(0., 480.);

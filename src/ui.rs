@@ -742,6 +742,7 @@ impl App {
         if self.shutdown_finished {
             return Ok(());
         }
+        self.set_chat_search_active(false);
         self.shutdown_finished = true;
         self.covers.get_mut().save();
         let deadline = std::time::Instant::now() + Duration::from_secs(15);

@@ -459,6 +459,15 @@ fn playlist_menu_offers_history_search_separately_from_refresh() {
         };
         h.click(menu);
         h.settle();
+        let menu_bounds: egui::Rect = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new("test-playlist-menu-bounds")))
+            .unwrap();
+        assert!(
+            menu_bounds.width() <= 280.,
+            "playlist menu width: {}",
+            menu_bounds.width()
+        );
         let refresh = menu_text(&mut h, "Refresh library")[0];
         let search = menu_text(&mut h, "Find old tracks")[0];
         let (search_id, info): (egui::Id, egui::Rect) = h

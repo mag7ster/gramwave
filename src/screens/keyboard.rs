@@ -473,7 +473,6 @@ pub(super) fn show_track_menu(
         popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
     }
     let mut draw = |ui: &mut Ui| {
-        ui.set_width(208.);
         crate::design::menu_rows(ui);
         let mut items = MenuItems::default();
         contents(ui, &mut items);

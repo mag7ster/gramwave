@@ -181,26 +181,40 @@ pub(super) fn queue_cover_rect(rect: egui::Rect) -> egui::Rect {
     )
 }
 
+pub(super) fn queue_title_rect(inset: egui::Rect, center_y: f32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(inset.left() + 52., center_y - 19.),
+        egui::pos2(inset.right(), center_y - 1.),
+    )
+}
+
+#[derive(Clone, Copy)]
+struct QueueRowState {
+    past: bool,
+    current: bool,
+    reveal_action: bool,
+}
+
 fn queue_row_contents(
     ui: &mut egui::Ui,
     rect: egui::Rect,
     track: &crate::Track,
     artwork: Option<egui::load::SizedTexture>,
-    past: bool,
-    current: bool,
-    highlighted: bool,
+    state: QueueRowState,
+    row_fill: egui::Color32,
+    action_fill: egui::Color32,
 ) -> egui::Response {
     let inset = rect.shrink2(egui::vec2(TRACK_ROW_PADDING, 6.));
     let center_y = inset.center().y;
     let cover = queue_cover_rect(rect);
     let cover_pos = cover.min;
     let mut cover_ui = ui.new_child(egui::UiBuilder::new().max_rect(cover));
-    if past {
+    if state.past {
         cover_ui.multiply_opacity(0.62);
     }
     art(&mut cover_ui, &track.title, artwork, 44.);
     let palette = design::colors(ui);
-    if current {
+    if state.current {
         ui.painter().rect_filled(
             egui::Rect::from_center_size(
                 egui::pos2(rect.left() + 1.5, center_y),
@@ -221,55 +235,76 @@ fn queue_row_contents(
     }
 
     let labels_left = cover_pos.x + 52.;
-    let labels_right = inset.right() - 44.;
+    let labels_right = inset.right();
     if labels_right > labels_left {
-        let labels_rect = egui::Rect::from_min_max(
-            egui::pos2(labels_left, center_y - 19.),
-            egui::pos2(labels_right, center_y + 19.),
-        );
-        let mut labels = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(labels_rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        labels.set_clip_rect(ui.clip_rect().intersect(labels_rect));
-        labels.spacing_mut().item_spacing.y = 4.;
+        let title_rect = queue_title_rect(inset, center_y);
+        let mut title_ui = ui.new_child(egui::UiBuilder::new().max_rect(title_rect));
+        title_ui.set_clip_rect(ui.clip_rect().intersect(title_rect));
         let mut title = egui::RichText::new(&track.title);
-        if past {
+        if state.past {
             title = title.color(palette.muted);
-        } else if current {
+        } else if state.current {
             title = title.strong();
         }
-        labels.add(
+        title_ui.add(
             egui::Label::new(title)
                 .truncate()
                 .show_tooltip_when_elided(false),
         );
-        labels.add(
+        let artist_rect = egui::Rect::from_min_max(
+            egui::pos2(labels_left, center_y + 1.),
+            egui::pos2(labels_right, center_y + 18.),
+        );
+        let mut artist_ui = ui.new_child(egui::UiBuilder::new().max_rect(artist_rect));
+        artist_ui.set_clip_rect(ui.clip_rect().intersect(artist_rect));
+        artist_ui.add(
             egui::Label::new(egui::RichText::new(&track.artist).weak())
                 .truncate()
                 .show_tooltip_when_elided(false),
         );
     }
 
-    let label = tr("Queue");
-    let response = ui.place(
-        egui::Rect::from_min_size(
-            egui::pos2(inset.right() - 36., center_y - 18.),
-            egui::Vec2::splat(36.),
-        ),
-        track_more_button(
-            egui::Button::image(
-                Icon::More
-                    .image(ui.visuals().text_color(), 18.)
-                    .alt_text(&label),
-            )
-            .frame_when_inactive(false)
-            .sense(egui::Sense::click_and_drag()),
-            palette.raised,
-            highlighted,
-        ),
+    let action_rect = egui::Rect::from_min_size(
+        egui::pos2(inset.right() - 36., center_y - 18.),
+        egui::Vec2::splat(36.),
     );
+    if state.reveal_action {
+        let fade = egui::Rect::from_min_max(
+            egui::pos2(action_rect.left() - 12., action_rect.top()),
+            action_rect.right_bottom(),
+        );
+        super::paint_row_fade(ui, fade, row_fill, palette.panel);
+    }
+
+    let label = tr("Queue");
+    let response = ui
+        .scope(|ui| {
+            let focus_id = ui.next_auto_id();
+            let action_visible =
+                state.reveal_action || ui.memory(|memory| memory.has_focus(focus_id));
+            ui.place(
+                action_rect,
+                track_more_button(
+                    egui::Button::image(
+                        Icon::More
+                            .image(
+                                if action_visible {
+                                    ui.visuals().text_color()
+                                } else {
+                                    egui::Color32::TRANSPARENT
+                                },
+                                18.,
+                            )
+                            .alt_text(&label),
+                    )
+                    .frame_when_inactive(false)
+                    .sense(egui::Sense::click_and_drag()),
+                    action_fill,
+                    action_visible,
+                ),
+            )
+        })
+        .inner;
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
     });
@@ -580,18 +615,28 @@ impl App {
                         )
                     });
                     let selected_row = self.selection.contains(scope, id);
+                    let row_hovered = row.hovered()
+                        || rect.contains(
+                            ui.input(|input| input.pointer.hover_pos())
+                                .unwrap_or_default(),
+                        );
                     let fill = palette
                         .track_fill(current, selected_row)
                         .unwrap_or_else(|| {
                             if row.has_focus() {
                                 palette.selected
-                            } else if row.hovered() {
+                            } else if row_hovered {
                                 palette.raised
                             } else {
                                 palette.panel
                             }
                         });
                     ui.painter().rect_filled(rect, 8., fill);
+                    let action_fill = if current || selected_row {
+                        palette.raised
+                    } else {
+                        palette.selected
+                    };
                     let mut row_ui =
                         ui.new_child(egui::UiBuilder::new().id(id.with("body")).max_rect(rect));
                     let menu = queue_row_contents(
@@ -599,9 +644,15 @@ impl App {
                         rect,
                         &track,
                         self.track_cover(ui.ctx(), &track),
-                        past,
-                        current,
-                        current || selected_row || row.has_focus(),
+                        QueueRowState {
+                            past,
+                            current,
+                            reveal_action: row_hovered
+                                || row.has_focus()
+                                || self.keyboard.targets(nav.pane, id),
+                        },
+                        fill,
+                        action_fill,
                     );
                     if !shuffled {
                         self.keyboard.row(ui, nav, i, id, true, (&menu, rect));
@@ -642,6 +693,7 @@ impl App {
                         continue;
                     }
                     let contents = |ui: &mut egui::Ui, items: &mut MenuItems| {
+                        ui.set_width(176.);
                         if let Some(range) = self
                             .selection
                             .queue_range()
@@ -713,6 +765,10 @@ impl App {
                                 }
                             }
                         }
+                        #[cfg(test)]
+                        ui.ctx().data_mut(|data| {
+                            data.insert_temp(egui::Id::new("test-queue-menu-bounds"), ui.min_rect())
+                        });
                     };
                     let (handled, popup, keep_click) =
                         keyboard::show_track_menu(&row, &menu, selected_row, contents);
@@ -751,9 +807,13 @@ impl App {
                         lifted.rect,
                         &track,
                         self.track_cover(ui.ctx(), &track),
-                        lifted.from < queue.past_len(),
-                        current,
-                        current,
+                        QueueRowState {
+                            past: lifted.from < queue.past_len(),
+                            current,
+                            reveal_action: true,
+                        },
+                        palette.raised,
+                        palette.raised,
                     );
                 }
                 viewport.min.y

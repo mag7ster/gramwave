@@ -104,6 +104,14 @@ formats replies for the terminal or prints JSON when given `--json`.
 `--ctl quit` uses the normal shutdown path and waits for the identified
 process to exit.
 
+Visible desktop operation failures are also written to stderr as structured
+records (`timestamp_unix_ms=… component=… operation=… outcome=failed error_kind=…`).
+Timeout, unavailable and overload records may include a short allowlisted
+context; Telegram failures may include the numeric error code. Raw messages,
+chat IDs, paths and tokens are omitted. Cancellation is not logged as a failure.
+For `--daemon`, stderr is appended to
+`${XDG_STATE_HOME:-$HOME/.local/state}/<APP_ID>/daemon.log`.
+
 SQLite, TDLib receiving and audio output have dedicated owner threads. Telegram's managed
 transport uses oneshot responses, a 60-second RPC deadline and short receive
 intervals. Dropping or cancelling a future removes its registry entry immediately;

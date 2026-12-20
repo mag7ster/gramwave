@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn macos_navigation_reserves_traffic_lights_at_minimum_width() {
+    let inset = traffic_light_inset(true, false, 1.);
+    assert_eq!(inset, 84.);
+    let tab_width = (crate::launch::MACOS_MIN_WINDOW_SIZE[0] - inset - 32. - 32.) / 3.;
+    assert!(tab_width >= 60.);
+    assert_eq!(traffic_light_inset(true, true, 1.), 0.);
+    assert_eq!(traffic_light_inset(false, false, 1.), 0.);
+}
+
+#[test]
+fn compact_settings_button_stays_after_queue_on_macos() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(crate::launch::MACOS_MIN_WINDOW_SIZE[0], 600.);
+    h.settle();
+    let menu = h
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::new("test-navigation-menu")))
+        .unwrap();
+    let last_tab = h
+        .ctx
+        .data(|data| {
+            data.get_temp::<egui::Rect>(egui::Id::new(("test-pane", WorkspacePane::Queue)))
+        })
+        .unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(menu.left() >= last_tab.right());
+    } else {
+        let first_tab = h
+            .ctx
+            .data(|data| {
+                data.get_temp::<egui::Rect>(egui::Id::new(("test-pane", WorkspacePane::Library)))
+            })
+            .unwrap();
+        assert!(menu.right() <= first_tab.left());
+    }
+    h.app.shutdown_core().unwrap();
+}
+
+#[test]
 fn chat_avatar_colors_match_telegram_peer_ids_and_accent_colors() {
     let mut chat = crate::Playlist::default();
     let tops = [
@@ -864,6 +903,536 @@ fn sidebar_search_reveals_matching_chats_and_escape_restores_pins() {
     assert!(visible(&pinned_again, "Jazz & coffee"));
     assert!(!visible(&pinned_again, "Electronic archive"));
     h.app.shutdown_core().unwrap();
+}
+
+#[test]
+fn chat_pin_button_contrasts_with_an_open_chat_row() {
+    let mut h = Harness::new();
+    h.app.pane = WorkspacePane::Library;
+    h.app.opened_chat = None;
+    h.settle();
+    let trigger = h
+        .ctx
+        .read_response(egui::Id::new(CHAT_SEARCH_TRIGGER))
+        .unwrap();
+    h.click(trigger.rect.center());
+    h.settle();
+    h.frame(vec![egui::Event::Text("Saved".into())]);
+    h.settle();
+
+    let row_id = egui::Id::new(("test-chat-row", 1_i64));
+    let row: egui::Rect = h.ctx.data(|data| data.get_temp(row_id)).unwrap();
+    h.frame(vec![egui::Event::PointerMoved(row.center())]);
+    h.settle();
+    let pin_id = egui::Id::new(("test-chat-pin", 1_i64));
+    let (pin, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(pin_id))
+        .expect("hover reveals pin action");
+    let face = pin.shrink(4.);
+    let face_fill = |output: &egui::FullOutput| {
+        output
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) if rect.rect == face => Some(rect.fill),
+                _ => None,
+            })
+            .expect("pin face is painted while hovered or pressed")
+    };
+
+    let output = h.frame(vec![egui::Event::PointerMoved(pin.center())]);
+    let palette = design::palette(h.app.state.view().light);
+    assert_eq!(face_fill(&output), palette.selected);
+
+    h.app.opened_chat = Some(1);
+    let output = h.frame(vec![egui::Event::PointerMoved(pin.center())]);
+    assert_eq!(face_fill(&output), palette.raised);
+    let output = h.frame(vec![
+        egui::Event::PointerMoved(pin.center()),
+        egui::Event::PointerButton {
+            pos: pin.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    assert_eq!(face_fill(&output), palette.raised);
+}
+
+#[test]
+fn find_chat_uses_text_cursor_before_search_activates() {
+    let mut h = Harness::new();
+    h.app.pane = WorkspacePane::Library;
+    h.settle();
+    let trigger = h
+        .ctx
+        .read_response(egui::Id::new(CHAT_SEARCH_TRIGGER))
+        .unwrap();
+    let output = h.frame(vec![egui::Event::PointerMoved(trigger.rect.center())]);
+    assert_eq!(output.platform_output.cursor_icon, egui::CursorIcon::Text);
+    assert!(!h.app.chat_search_active);
+}
+
+#[test]
+fn chat_search_pin_button_toggles_without_closing_search_or_opening_chat() {
+    let mut h = Harness::new();
+    h.app.pane = WorkspacePane::Library;
+    h.settle();
+    let trigger = h
+        .ctx
+        .read_response(egui::Id::new(CHAT_SEARCH_TRIGGER))
+        .unwrap();
+    h.click(trigger.rect.center());
+    h.settle();
+    h.frame(vec![egui::Event::Text("Saved".into())]);
+    h.settle();
+    let opened_before = h.app.opened_chat;
+    let row_id = egui::Id::new(("test-chat-row", 1_i64));
+    let row = h
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(row_id))
+        .unwrap();
+    h.frame(vec![egui::Event::PointerMoved(row.center())]);
+    h.settle();
+
+    let pin_id = egui::Id::new(("test-chat-pin", 1_i64));
+    let (pin, button_id): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(pin_id))
+        .expect("hovering a chat reveals its pin action");
+    h.click(pin.center());
+    assert!(!h.app.state.view().chat_pins.contains(&1));
+    assert!(h.app.chat_is_pinned(1));
+    assert!(h.app.chat_search_active);
+    assert_eq!(h.app.chat_query, "Saved");
+    assert_eq!(h.app.opened_chat, opened_before);
+
+    h.settle();
+    h.ctx.memory_mut(|memory| memory.request_focus(button_id));
+    h.key(egui::Key::Enter);
+    assert!(!h.app.state.view().chat_pins.contains(&1));
+    assert!(!h.app.chat_is_pinned(1));
+    assert!(h.app.chat_search_active);
+    assert_eq!(h.app.chat_query, "Saved");
+    assert_eq!(h.app.opened_chat, opened_before);
+
+    let mut state = h.app.state.view().clone();
+    state.recent_chats = vec![1];
+    h.app.state = gramwave_application::AppCore::new(state);
+    h.app.chat_query.clear();
+    h.settle();
+    let row = h
+        .ctx
+        .data(|data| data.get_temp::<egui::Rect>(row_id))
+        .unwrap();
+    h.frame(vec![egui::Event::PointerMoved(row.center())]);
+    h.settle();
+    let (pin, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(pin_id))
+        .expect("recent chats expose the same pin action");
+    h.click(pin.center());
+    assert!(!h.app.state.view().chat_pins.contains(&1));
+    assert!(h.app.chat_is_pinned(1));
+    assert_eq!(h.app.state.view().recent_chats, [1]);
+    assert!(h.app.chat_search_active);
+    assert_eq!(h.app.chat_query, "");
+    h.app.set_chat_search_active(false);
+    assert!(h.app.state.view().chat_pins.contains(&1));
+}
+
+#[test]
+fn search_pin_changes_commit_on_close_without_reordering_existing_pins() {
+    let mut h = Harness::new();
+    let mut state = h.app.state.view().clone();
+    state.chat_pins = vec![0, 1, 2];
+    h.app.state = gramwave_application::AppCore::new(state);
+    h.app.set_chat_search_active(true);
+
+    h.app.toggle_chat_pin_in_search(1);
+    assert_eq!(h.app.state.view().chat_pins, [0, 1, 2]);
+    assert!(!h.app.chat_is_pinned(1));
+    h.app.toggle_chat_pin_in_search(1);
+    assert!(h.app.chat_is_pinned(1));
+    assert!(h.app.pending_chat_pins.is_empty());
+
+    h.app.toggle_chat_pin_in_search(4);
+    h.app.toggle_chat_pin_in_search(3);
+    h.app.toggle_chat_pin(2);
+    assert_eq!(h.app.state.view().chat_pins, [0, 1]);
+    h.app.set_chat_search_active(false);
+    assert_eq!(h.app.state.view().chat_pins, [0, 1, 4, 3]);
+
+    h.app.set_chat_search_active(true);
+    h.app.toggle_chat_pin_in_search(5);
+    h.app.shutdown_core().unwrap();
+    assert_eq!(h.app.state.view().chat_pins, [0, 1, 4, 3, 5]);
+}
+
+#[test]
+fn search_pin_changes_commit_when_window_closes() {
+    let mut h = Harness::new();
+    h.app.set_chat_search_active(true);
+    h.app.toggle_chat_pin_in_search(3);
+    fastframe_shell::Resident::window_gone(&mut h.app);
+    assert!(h.app.state.view().chat_pins.contains(&3));
+    assert!(h.app.pending_chat_pins.is_empty());
+}
+
+#[test]
+fn playlist_pin_action_uses_pending_status_while_search_is_open() {
+    let mut h = Harness::new();
+    let mut state = h.app.state.view().clone();
+    state.chat_pins = vec![0, 1, 2];
+    h.app.state = gramwave_application::AppCore::new(state);
+    h.app.set_chat_search_active(true);
+
+    h.app.toggle_chat_pin_action(1);
+    assert!(!h.app.chat_is_pinned(1));
+    assert_eq!(h.app.state.view().chat_pins, [0, 1, 2]);
+    h.app.toggle_chat_pin_action(1);
+    assert!(h.app.chat_is_pinned(1));
+    assert!(h.app.pending_chat_pins.is_empty());
+    assert_eq!(h.app.state.view().chat_pins, [0, 1, 2]);
+
+    h.app.toggle_chat_pin_action(3);
+    h.app.set_chat_search_active(false);
+    assert_eq!(h.app.state.view().chat_pins, [0, 1, 2, 3]);
+}
+
+#[test]
+fn chat_search_pin_hover_keeps_panel_and_long_row_geometry_fixed() {
+    let mut h = Harness::new();
+    let mut state = h.app.state.view().clone();
+    state
+        .playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == 1)
+        .unwrap()
+        .title = format!(
+        "Saved Messages {}",
+        "A very long playlist title ".repeat(12)
+    );
+    h.app.state = gramwave_application::AppCore::new(state);
+    h.app.pane = WorkspacePane::Library;
+    h.settle();
+    let trigger = h
+        .ctx
+        .read_response(egui::Id::new(CHAT_SEARCH_TRIGGER))
+        .unwrap();
+    h.click(trigger.rect.center());
+    h.settle();
+    h.frame(vec![egui::Event::Text("Saved".into())]);
+    h.settle();
+
+    let geometry = |h: &Harness| {
+        let (_, panel): (egui::Id, egui::Rect) = h
+            .ctx
+            .data(|data| data.get_temp::<(egui::Id, egui::Rect)>(egui::Id::new("test-chat-scroll")))
+            .unwrap();
+        let row: egui::Rect = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-row", 1_i64))))
+            .unwrap();
+        (panel, row)
+    };
+    let baseline = geometry(&h);
+    h.frame(vec![egui::Event::PointerGone]);
+    h.settle();
+    assert_same_chat_geometry(baseline, geometry(&h));
+
+    h.frame(vec![egui::Event::PointerMoved(baseline.1.center())]);
+    h.settle();
+    let hovered_text = geometry(&h);
+    assert_same_chat_geometry(baseline, hovered_text);
+    let pin_id = egui::Id::new(("test-chat-pin", 1_i64));
+    let (pin, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(pin_id))
+        .expect("hovering text reveals the pin button");
+    let title_end: egui::Pos2 = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new(("test-chat-title-end", 1_i64))))
+        .unwrap();
+    assert!(title_end.x > pin.left());
+    h.frame(vec![egui::Event::PointerMoved(pin.center())]);
+    h.settle();
+    assert_same_chat_geometry(baseline, geometry(&h));
+    h.click(pin.center());
+    assert!(h.app.chat_is_pinned(1));
+    assert!(!h.app.state.view().chat_pins.contains(&1));
+    h.settle();
+    assert_same_chat_geometry(baseline, geometry(&h));
+    let (unpin, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(pin_id))
+        .expect("pinned row keeps its button slot");
+    h.click(unpin.center());
+    assert!(!h.app.chat_is_pinned(1));
+    assert!(!h.app.state.view().chat_pins.contains(&1));
+    h.settle();
+    assert_same_chat_geometry(baseline, geometry(&h));
+}
+
+#[test]
+fn chat_search_pin_overlays_emoji_without_moving_title_or_emoji() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1240., 800.);
+    h.ctx.set_pixels_per_point(1.25);
+    h.app.pane = WorkspacePane::Library;
+    h.app.custom_emoji.set_demo();
+    let mut state = h.app.state.view().clone();
+    let playlist = state
+        .playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == 1)
+        .unwrap();
+    playlist.title = format!("Saved Messages {}", "animated emoji title ".repeat(12));
+    playlist.emoji_status = Some(gramwave_application::model::EmojiStatus {
+        id: crate::adapters::emoji::DEMO_ID,
+        expires_at: 0,
+    });
+    h.app.state = gramwave_application::AppCore::new(state);
+    h.settle();
+    let trigger = h
+        .ctx
+        .read_response(egui::Id::new(CHAT_SEARCH_TRIGGER))
+        .unwrap();
+    h.click(trigger.rect.center());
+    h.settle();
+    h.frame(vec![egui::Event::Text("Saved".into())]);
+    h.settle();
+
+    let sample = |h: &Harness| {
+        let row: egui::Rect = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-row", 1_i64))))
+            .unwrap();
+        let avatar: egui::Rect = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-avatar", 1_i64))))
+            .unwrap();
+        let emoji: egui::Rect = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-emoji", 1_i64))))
+            .unwrap();
+        let title_end: egui::Pos2 = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-title-end", 1_i64))))
+            .unwrap();
+        let content: egui::Vec2 = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new("test-chat-content-size")))
+            .unwrap();
+        (row, avatar, emoji, title_end, content)
+    };
+    let idle = sample(&h);
+
+    h.frame(vec![egui::Event::PointerMoved(idle.0.center())]);
+    h.settle();
+    let hovered = sample(&h);
+    let (pin, _): (egui::Rect, egui::Id) = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new(("test-chat-pin", 1_i64))))
+        .expect("hover reveals pin action");
+    assert_same_chat_geometry((idle.0, idle.1), (hovered.0, hovered.1));
+    assert!((idle.4 - hovered.4).length() < 0.1, "scroll extent changed");
+    assert_eq!(idle.3.distance(hovered.3), 0.);
+    assert_same_chat_geometry((idle.2, idle.2), (hovered.2, hovered.2));
+
+    h.frame(vec![egui::Event::PointerMoved(pin.center())]);
+    for _ in 0..12 {
+        h.frame(vec![]);
+        let next = sample(&h);
+        assert_same_chat_geometry((hovered.0, hovered.1), (next.0, next.1));
+        assert_same_chat_geometry((hovered.2, hovered.2), (next.2, next.2));
+        assert!((hovered.4 - next.4).length() < 0.1, "scroll extent changed");
+        assert_eq!(hovered.3.distance(next.3), 0.);
+    }
+    h.frame(vec![egui::Event::PointerMoved(hovered.0.center())]);
+    h.settle();
+    let returned = sample(&h);
+    assert_eq!(idle.3.distance(returned.3), 0.);
+    assert_same_chat_geometry((idle.2, idle.2), (returned.2, returned.2));
+
+    let mut state = h.app.state.view().clone();
+    state.playlists[0].title = "Saved".into();
+    h.app.state = gramwave_application::AppCore::new(state);
+    h.frame(vec![egui::Event::PointerGone]);
+    h.settle();
+    let short_idle = sample(&h);
+    h.frame(vec![egui::Event::PointerMoved(short_idle.0.center())]);
+    h.settle();
+    let short_hover = sample(&h);
+    assert!(short_idle.3.distance(short_hover.3) < 0.1);
+    assert_same_chat_geometry((short_idle.2, short_idle.2), (short_hover.2, short_hover.2));
+}
+
+#[test]
+fn chat_search_pin_hover_across_rows_keeps_scroll_geometry_fixed_at_hidpi() {
+    let mut h = Harness::new();
+    h.size = egui::vec2(1240., 800.);
+    h.ctx.set_pixels_per_point(1.25);
+    h.app.pane = WorkspacePane::Library;
+    h.settle();
+    let sidebar = egui::panel::PanelState::load(&h.ctx, egui::Id::new("sidebar")).unwrap();
+    assert!((sidebar.outer_rect.width() - 232.).abs() < 1.);
+    let trigger = h
+        .ctx
+        .read_response(egui::Id::new(CHAT_SEARCH_TRIGGER))
+        .unwrap();
+    h.click(trigger.rect.center());
+    h.settle();
+    h.frame(vec![egui::Event::Text("e".into())]);
+    h.settle();
+    assert!((0..5).all(|id| {
+        h.ctx.data(|data| {
+            data.get_temp::<egui::Rect>(egui::Id::new(("test-chat-row", id)))
+                .is_some()
+        })
+    }));
+
+    let geometry = |h: &Harness| {
+        let (_, panel): (egui::Id, egui::Rect) = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new("test-chat-scroll")))
+            .unwrap();
+        let content: egui::Vec2 = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new("test-chat-content-size")))
+            .unwrap();
+        let rows = (0..5)
+            .map(|id| {
+                let row = egui::Id::new(("test-chat-row", id));
+                let avatar = egui::Id::new(("test-chat-avatar", id));
+                (
+                    h.ctx.data(|data| data.get_temp::<egui::Rect>(row)).unwrap(),
+                    h.ctx
+                        .data(|data| data.get_temp::<egui::Rect>(avatar))
+                        .unwrap(),
+                    h.ctx
+                        .data(|data| {
+                            data.get_temp::<egui::Rect>(egui::Id::new(("test-chat-row-hit", id)))
+                        })
+                        .unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        (panel, content, rows)
+    };
+    let baseline = geometry(&h);
+    let assert_geometry = |h: &Harness| {
+        let actual = geometry(h);
+        assert_same_chat_geometry((baseline.0, baseline.0), (actual.0, actual.0));
+        assert!(
+            (baseline.1 - actual.1).length() < 0.1,
+            "scroll content changed: {:?} -> {:?}, row deltas: {:?}",
+            baseline.1,
+            actual.1,
+            baseline
+                .2
+                .iter()
+                .zip(actual.2.iter())
+                .map(|((row, _, _), (next, _, _))| {
+                    (next.top() - row.top(), next.height() - row.height())
+                })
+                .collect::<Vec<_>>()
+        );
+        for (
+            (expected_row, expected_avatar, expected_hit),
+            (actual_row, actual_avatar, actual_hit),
+        ) in baseline.2.iter().zip(actual.2.iter())
+        {
+            assert_same_chat_geometry(
+                (*expected_row, *expected_avatar),
+                (*actual_row, *actual_avatar),
+            );
+            assert_same_chat_geometry((*expected_hit, *expected_hit), (*actual_hit, *actual_hit));
+        }
+    };
+    assert_geometry(&h);
+
+    for id in 0..5_i64 {
+        let row: egui::Rect = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-row", id))))
+            .unwrap();
+        h.frame(vec![egui::Event::PointerMoved(row.center())]);
+        assert_geometry(&h);
+        for _ in 0..10 {
+            h.frame(vec![]);
+            assert_geometry(&h);
+        }
+        let (pin, _): (egui::Rect, egui::Id) = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-pin", id))))
+            .expect("hover reveals pin action");
+        let row: egui::Rect = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-row", id))))
+            .unwrap();
+        let title_end: egui::Pos2 = h
+            .ctx
+            .data(|data| data.get_temp(egui::Id::new(("test-chat-title-end", id))))
+            .unwrap();
+        assert!(
+            (row.right() - pin.right() - 4.).abs() < 0.1,
+            "pin slot should retain a 4pt trailing inset: pin={pin:?}, row={row:?}"
+        );
+        assert!(
+            (h.ctx
+                .data(|data| data
+                    .get_temp::<egui::Rect>(egui::Id::new(("test-chat-row-hit", id)))
+                    .unwrap())
+                .right()
+                - row.right())
+            .abs()
+                < 0.1,
+            "row hit rect must keep its full width while pin is visible"
+        );
+        assert!(title_end.x <= row.right());
+        h.frame(vec![egui::Event::PointerMoved(pin.center())]);
+        assert_geometry(&h);
+        for pointer in [
+            egui::pos2(pin.left() - 0.1, pin.center().y),
+            egui::pos2(pin.left(), pin.center().y),
+            egui::pos2(pin.left() + 0.1, pin.center().y),
+            egui::pos2(pin.right() - 0.1, pin.center().y),
+            egui::pos2(pin.right(), pin.center().y),
+            egui::pos2(pin.right() - 0.1, pin.bottom() - 0.1),
+        ] {
+            h.frame(vec![egui::Event::PointerMoved(pointer)]);
+            assert_geometry(&h);
+            let (next_pin, _): (egui::Rect, egui::Id) = h
+                .ctx
+                .data(|data| data.get_temp(egui::Id::new(("test-chat-pin", id))))
+                .expect("pin should not flicker at its or the title's edge");
+            assert_same_chat_geometry((pin, pin), (next_pin, next_pin));
+            for _ in 0..3 {
+                h.frame(vec![]);
+                assert_geometry(&h);
+            }
+        }
+        for _ in 0..10 {
+            h.frame(vec![]);
+            assert_geometry(&h);
+        }
+    }
+}
+
+fn assert_same_chat_geometry(expected: (egui::Rect, egui::Rect), actual: (egui::Rect, egui::Rect)) {
+    for (expected, actual) in [
+        (expected.0.min, actual.0.min),
+        (expected.0.max, actual.0.max),
+        (expected.1.min, actual.1.min),
+        (expected.1.max, actual.1.max),
+    ] {
+        assert!(
+            expected.distance(actual) < 0.1,
+            "geometry moved: {expected:?} -> {actual:?}"
+        );
+    }
 }
 
 #[test]

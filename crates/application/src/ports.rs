@@ -29,6 +29,7 @@ pub enum PlayerCommand {
     Stop,
     Seek(f64),
     Volume(f32),
+    Speed(f32),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QueuedPlayback {

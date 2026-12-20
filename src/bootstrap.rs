@@ -32,6 +32,7 @@ impl Resident for App {
         }
     }
     fn window_gone(&mut self) {
+        self.set_chat_search_active(false);
         self.custom_emoji.release_textures();
         self.covers.get_mut().release_textures();
         self.hidden = false;
@@ -80,6 +81,10 @@ pub fn run() -> eframe::Result {
         return Err(application_error(crate::tr(
             "--daemon is available on Linux",
         )));
+    }
+    #[cfg(target_os = "macos")]
+    if let Err(error) = fastframe_dock::set_icon(include_bytes!("../assets/gramwave.icns")) {
+        eprintln!("macOS Dock icon: {error}");
     }
     let waker = Waker::default();
     let show = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -142,7 +147,11 @@ pub fn run() -> eframe::Result {
             .with_fullsize_content_view(cfg!(target_os = "macos"))
             .with_titlebar_shown(!cfg!(target_os = "macos"))
             .with_title_shown(!cfg!(target_os = "macos"))
-            .with_min_inner_size(crate::launch::MIN_WINDOW_SIZE);
+            .with_min_inner_size(if cfg!(target_os = "macos") {
+                crate::launch::MACOS_MIN_WINDOW_SIZE
+            } else {
+                crate::launch::MIN_WINDOW_SIZE
+            });
         #[cfg(target_os = "linux")]
         let viewport = viewport.with_app_id(app_id);
         #[cfg(windows)]

@@ -2,6 +2,44 @@ use super::*;
 use crate::{App, Playlist, State};
 
 #[test]
+fn desktop_error_diagnostic_redacts_error_payloads() {
+    let storage =
+        gramwave_application::AppError::Storage("/home/private/session-123.db token=secret".into());
+    let record = desktop_error_diagnostic("application", "workflow", &storage).unwrap();
+    assert!(record.starts_with("timestamp_unix_ms="));
+    assert!(
+        record
+            .contains("component=application operation=workflow outcome=failed error_kind=storage")
+    );
+    assert!(!record.contains("private"));
+    assert!(!record.contains("secret"));
+
+    let telegram = gramwave_application::AppError::Telegram {
+        code: 404,
+        message: "chat 987 at /private/path".into(),
+    };
+    let record = desktop_error_diagnostic("telegram", "message_link", &telegram).unwrap();
+    assert!(record.ends_with("error_kind=telegram telegram_code=404"));
+    assert!(!record.contains("987"));
+    assert!(!record.contains("private"));
+    assert!(
+        desktop_error_diagnostic(
+            "application",
+            "effect",
+            &gramwave_application::AppError::Cancelled
+        )
+        .is_none()
+    );
+    let timeout = desktop_error_diagnostic(
+        "application",
+        "workflow",
+        &gramwave_application::AppError::Timeout("Telegram RPC"),
+    )
+    .unwrap();
+    assert!(timeout.ends_with("error_kind=timeout context=telegram_request"));
+}
+
+#[test]
 fn recently_closed_playlist_rows_are_reused_and_expire() {
     let mut app = App::new_at(PathBuf::new(), true);
     app.state = gramwave_application::AppCore::new(State {

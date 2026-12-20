@@ -312,12 +312,16 @@ msgstr ""
 msgid "Oldest first"
 msgstr ""
 
-#: src/screens/transport.rs:59
-msgid "Reverse off · Turn on"
+#: src/screens/transport.rs:63
+#: src/screens/transport.rs:72
+msgid "Reverse queue order"
 msgstr ""
 
-#: src/screens/transport.rs:57
-msgid "Reverse on · Turn off"
+msgid "Reverse queue order · Reverse off · Turn on"
+msgstr ""
+
+#: src/screens/transport.rs:61
+msgid "Reverse queue order · Reverse on · Turn off"
 msgstr ""
 
 #: src/adapters/control/output.rs:140 src/screens/queue.rs:340
@@ -719,7 +723,7 @@ msgstr ""
 msgid "Settings"
 msgstr ""
 
-#: src/screens.rs:1237
+#: src/screens/transport.rs:564
 msgid "Show elapsed time"
 msgstr ""
 
@@ -727,7 +731,7 @@ msgstr ""
 msgid "Show player"
 msgstr ""
 
-#: src/screens.rs:1239
+#: src/screens/transport.rs:566
 msgid "Show remaining time"
 msgstr ""
 
@@ -1002,4 +1006,16 @@ msgstr ""
 
 #: src/auth/connection.rs:19
 msgid "Use system proxy settings"
+msgstr ""
+
+#: src/adapters/audio_output.rs
+msgid "Audio output device initialization timed out. Try Play again."
+msgstr ""
+
+#: src/screens/transport.rs
+msgid "Playback speed"
+msgstr ""
+
+#: src/screens/transport.rs:247
+msgid "Right-click to choose"
 msgstr ""

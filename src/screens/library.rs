@@ -13,6 +13,10 @@ const ART_SIZE: f32 = 40.;
 const ROW_MARGIN: f32 = 8.;
 const ROW_HEIGHT: f32 = ART_SIZE + ROW_MARGIN * 2.;
 const ROW_GAP: f32 = 3.;
+const PIN_SLOT_SIZE: f32 = 36.;
+const PIN_SLOT_INSET: f32 = 4.;
+const PIN_BUTTON_SIZE: f32 = 28.;
+const CHAT_EMOJI_SIZE: f32 = 18.;
 
 #[derive(Clone)]
 struct PinDrag {
@@ -123,6 +127,20 @@ fn pin_drag(
 
 impl App {
     pub(super) fn library_screen(&mut self, ui: &mut egui::Ui, docked: bool) {
+        #[cfg(target_os = "macos")]
+        if docked {
+            ui.horizontal(|ui| {
+                ui.add_space(super::traffic_light_inset(
+                    true,
+                    ui.input(|input| input.viewport().fullscreen.unwrap_or(false)),
+                    ui.ctx().zoom_factor(),
+                ));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (_, action) = super::application_menu(ui, true);
+                    self.apply_application_menu(ui.ctx(), action);
+                });
+            });
+        }
         let trigger = egui::Frame::NONE
             .inner_margin(egui::Margin {
                 right: if docked { -4 } else { TRACK_SCROLL_GUTTER },
@@ -148,13 +166,19 @@ impl App {
     }
 
     fn chat_search_field(&mut self, ui: &mut egui::Ui) -> Option<egui::Response> {
-        search_field(
+        let was_active = self.chat_search_active;
+        let mut active = was_active;
+        let response = search_field(
             ui,
             &mut self.chat_query,
             "chat-search",
             tr("Find a chat"),
-            Some(&mut self.chat_search_active),
-        )
+            Some(&mut active),
+        );
+        if active != was_active {
+            self.set_chat_search_active(active);
+        }
+        response
     }
 
     fn library_chats(
@@ -217,6 +241,7 @@ impl App {
         let mut move_pin = None;
         let mut recent_action = None;
         let mut hovered = None;
+        let mut pin_action_clicked = false;
         let area = list_scroll_area(ui).id_salt("chat-list");
         let scroll = &mut ui.spacing_mut().scroll;
         scroll.floating = true;
@@ -304,33 +329,66 @@ impl App {
                 );
                 let p = &self.state.view().playlists[i];
                 let id = p.id;
-                let pinned = self.state.view().chat_pins.contains(&id);
+                let pinned = self.chat_is_pinned(id);
                 let row_id = chat_row_id(ui, id);
                 let floating = lifted.filter(|lifted| lifted.from == row);
-                let hovered_row = ui
+                let pin_hovered = ui
+                    .ctx()
+                    .read_response(row_id.with("pin-action"))
+                    .is_some_and(|action| action.hovered());
+                let hovered_row = (ui
                     .ctx()
                     .read_response(row_id)
                     .is_some_and(|row| row.hovered())
+                    || pin_hovered)
                     && lifted.is_none();
+                let pin_focused = ui
+                    .ctx()
+                    .memory(|memory| memory.has_focus(row_id.with("pin-action")));
+                let row_focused = ui.memory(|memory| memory.has_focus(row_id));
+                let pin_visible = self.chat_search_active
+                    && (hovered_row || row_focused || pin_hovered || pin_focused);
                 let hover =
                     ui.ctx()
                         .animate_bool_with_time(row_id.with("hover"), hovered_row, 0.14);
                 let colors = design::colors(ui);
+                let row_fill = if floating.is_some() {
+                    egui::Color32::TRANSPARENT
+                } else if self.opened_chat == Some(id) {
+                    colors.selected
+                } else {
+                    colors.raised.gamma_multiply(hover)
+                };
                 let frame = egui::Frame::new()
-                    .fill(if floating.is_some() {
-                        egui::Color32::TRANSPARENT
-                    } else if self.opened_chat == Some(id) {
-                        colors.selected
-                    } else {
-                        colors.raised.gamma_multiply(hover)
-                    })
+                    .fill(row_fill)
                     .corner_radius(8)
-                    .inner_margin(ROW_MARGIN);
-                let draw = |ui: &mut egui::Ui| {
+                    .inner_margin(egui::Margin {
+                        right: if self.chat_search_active {
+                            0
+                        } else {
+                            ROW_MARGIN as i8
+                        },
+                        ..egui::Margin::same(ROW_MARGIN as i8)
+                    });
+                let mut pin_slot = None;
+                let mut status_emoji = None;
+                let mut draw = |ui: &mut egui::Ui| {
                     frame
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             ui.horizontal(|ui| {
+                                #[cfg(test)]
+                                let avatar_rect = egui::Rect::from_min_size(
+                                    ui.next_widget_position(),
+                                    egui::Vec2::splat(ART_SIZE),
+                                );
+                                #[cfg(test)]
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(
+                                        egui::Id::new(("test-chat-avatar", id)),
+                                        avatar_rect,
+                                    )
+                                });
                                 chat_art(
                                     ui,
                                     p,
@@ -342,8 +400,44 @@ impl App {
                                     .flatten(),
                                     ART_SIZE,
                                 );
-                                chat_title(ui, &p.title, p.emoji_status.is_some(), 14., 1);
-                                self.chat_emoji(ui, p.emoji_status, 18., None);
+                                let _title_end =
+                                    chat_title(ui, &p.title, p.emoji_status.is_some(), 14., 1);
+                                #[cfg(test)]
+                                ui.ctx().data_mut(|data| {
+                                    data.insert_temp(
+                                        egui::Id::new(("test-chat-title-end", id)),
+                                        _title_end,
+                                    )
+                                });
+                                #[cfg(test)]
+                                if p.emoji_status.is_some() {
+                                    let emoji_rect = egui::Rect::from_min_size(
+                                        ui.next_widget_position(),
+                                        egui::Vec2::splat(CHAT_EMOJI_SIZE),
+                                    );
+                                    ui.ctx().data_mut(|data| {
+                                        data.insert_temp(
+                                            egui::Id::new(("test-chat-emoji", id)),
+                                            emoji_rect,
+                                        )
+                                    });
+                                }
+                                if p.emoji_status.is_some() {
+                                    status_emoji = Some(egui::Rect::from_min_size(
+                                        ui.next_widget_position(),
+                                        egui::Vec2::splat(CHAT_EMOJI_SIZE),
+                                    ));
+                                }
+                                self.chat_emoji(ui, p.emoji_status, CHAT_EMOJI_SIZE, None);
+                                if self.chat_search_active {
+                                    pin_slot = Some(egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            ui.max_rect().right() - PIN_SLOT_INSET - PIN_SLOT_SIZE,
+                                            ui.max_rect().center().y - PIN_SLOT_SIZE / 2.,
+                                        ),
+                                        egui::vec2(PIN_SLOT_SIZE, PIN_SLOT_SIZE),
+                                    ));
+                                }
                             });
                         })
                         .response
@@ -387,6 +481,7 @@ impl App {
                     ui.scope(draw).inner
                 };
                 let visible_rect = transform * rect;
+                let pin_visible_slot = pin_slot.map(|slot| transform * slot);
                 #[cfg(test)]
                 ui.data_mut(|data| {
                     data.insert_temp(egui::Id::new(("test-chat-row", id)), visible_rect)
@@ -408,6 +503,10 @@ impl App {
                         keyboard::row_sense(ui, visible_rect)
                     },
                 );
+                #[cfg(test)]
+                ui.data_mut(|data| {
+                    data.insert_temp(egui::Id::new(("test-chat-row-hit", id)), response.rect)
+                });
                 if can_drag
                     && lifted.is_none()
                     && response.is_pointer_button_down_on()
@@ -431,6 +530,71 @@ impl App {
                     (&response, response.rect),
                 );
                 focus_outline(ui, &response);
+                if pin_visible && let Some(slot) = pin_slot {
+                    let slot = pin_visible_slot.unwrap_or(transform * slot);
+                    let face = slot.shrink((PIN_SLOT_SIZE - PIN_BUTTON_SIZE) / 2.);
+                    let fade = egui::Rect::from_min_max(
+                        egui::pos2(slot.left() - 12., slot.top()),
+                        egui::pos2(response.rect.right(), slot.bottom()),
+                    );
+                    super::paint_row_fade(ui, fade, row_fill, colors.panel);
+                    if let Some(emoji) = status_emoji.map(|emoji| transform * emoji)
+                        && emoji.intersects(fade)
+                    {
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(
+                                emoji.left_top(),
+                                egui::pos2(response.rect.right(), emoji.bottom()),
+                            ),
+                            0.,
+                            super::opaque_row_fill(row_fill, colors.panel),
+                        );
+                    }
+                    let label = if pinned {
+                        tr("Unpin chat")
+                    } else {
+                        tr("Pin chat")
+                    };
+                    let icon = if pinned { Icon::Unpin } else { Icon::Pin };
+                    let hit = ui.interact(slot, row_id.with("pin-action"), egui::Sense::click());
+                    hit.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &label)
+                    });
+                    if hit.hovered() || hit.has_focus() || hit.is_pointer_button_down_on() {
+                        let widgets = &ui.visuals().widgets;
+                        let fill = if self.opened_chat == Some(id) {
+                            colors.raised
+                        } else if hit.is_pointer_button_down_on() {
+                            widgets.active.bg_fill
+                        } else {
+                            widgets.hovered.bg_fill
+                        };
+                        ui.painter().rect_filled(face, 4., fill);
+                    }
+                    icon.image(design::colors(ui).muted, 16.)
+                        .alt_text(&label)
+                        .paint_at(ui, face.shrink(6.));
+                    focus_outline(ui, &hit);
+                    #[cfg(test)]
+                    ui.data_mut(|data| {
+                        data.insert_temp(egui::Id::new(("test-chat-pin", id)), (hit.rect, hit.id))
+                    });
+                    let keyboard_activate = hit.has_focus()
+                        && ui.input(|input| {
+                            input.key_pressed(egui::Key::Enter)
+                                || input.key_pressed(egui::Key::Space)
+                        });
+                    if keyboard_activate {
+                        ui.input_mut(|input| {
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+                            input.consume_key(egui::Modifiers::NONE, egui::Key::Space);
+                        });
+                    }
+                    if hit.clicked() || keyboard_activate {
+                        pin_action_clicked = true;
+                        toggle = Some(id);
+                    }
+                }
                 if ui.is_rect_visible(response.rect) {
                     self.image_wanted
                         .push(self.state.library().playlist_artwork(p.id).file);
@@ -470,7 +634,7 @@ impl App {
                 if lifted.is_some() {
                     continue;
                 }
-                if response.clicked() && move_pin.is_none() {
+                if response.clicked() && move_pin.is_none() && !pin_action_clicked {
                     open = Some(id);
                 }
                 response.context_menu(|ui| {
@@ -508,7 +672,11 @@ impl App {
                         chats_scroll.inner_rect.right() - f32::from(TRACK_SCROLL_GUTTER),
                     ),
                 ),
-            )
+            );
+            data.insert_temp(
+                egui::Id::new("test-chat-content-size"),
+                chats_scroll.content_size,
+            );
         });
         design::middle_scroll(
             ui,
@@ -517,7 +685,7 @@ impl App {
             chats_scroll.content_size.y,
         );
         if let Some(id) = toggle {
-            self.toggle_chat_pin(id);
+            self.toggle_chat_pin_action(id);
         }
         if let Some(command) = move_pin {
             self.execute(command);
@@ -547,7 +715,7 @@ impl App {
             });
             self.pane = WorkspacePane::Playlist;
             ui.ctx().request_repaint();
-            self.chat_search_active = false;
+            self.set_chat_search_active(false);
             self.chat_query.clear();
             ui.ctx()
                 .memory_mut(|m| m.surrender_focus(egui::Id::new("chat-search")));

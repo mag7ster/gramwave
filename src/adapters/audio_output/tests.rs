@@ -4,6 +4,104 @@ use gramwave_domain::QueueEntryId;
 use rodio::mixer::MixerSource;
 use std::time::Instant;
 
+#[test]
+fn wsola_preserves_sine_pitch_and_changes_duration() {
+    let rate = 48_000u32;
+    let samples: Vec<_> = (0..rate)
+        .map(|i| (std::f32::consts::TAU * 440. * i as f32 / rate as f32).sin())
+        .collect();
+    for tempo in [0.5, 1.5, 2.5] {
+        let output = wsola::stretch(
+            &samples,
+            NonZeroU32::new(rate).unwrap(),
+            NonZeroU16::new(1).unwrap(),
+            tempo,
+        )
+        .unwrap();
+        let duration = output.len() as f32 / rate as f32;
+        assert!(
+            (duration - 1. / tempo).abs() < 0.04,
+            "tempo {tempo}: {duration}s"
+        );
+        let middle = &output[output.len() / 4..output.len() * 3 / 4];
+        let crossings = middle
+            .windows(2)
+            .filter(|pair| pair[0] <= 0. && pair[1] > 0.)
+            .count();
+        let measured = crossings as f32 / (middle.len() as f32 / rate as f32);
+        assert!(
+            (measured - 440.).abs() < 25.,
+            "tempo {tempo}: {measured} Hz"
+        );
+    }
+}
+
+#[test]
+fn stretched_playback_checkpoint_and_seek_use_source_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    let rate = 48_000u32;
+    write_wav(
+        &path,
+        rate,
+        1,
+        (0..rate * 4).map(|i| {
+            ((std::f32::consts::TAU * 440. * i as f32 / rate as f32).sin() * 12_000.) as i16
+        }),
+    );
+    let tasks = Scheduler::new();
+    let (player, mut output) = player(&tasks);
+    player.command(PlayerCommand::Speed(1.5)).unwrap();
+    player
+        .command(PlayerCommand::Load {
+            path: path.display().to_string(),
+            start_ms: 0,
+        })
+        .unwrap();
+    events_until(&player, &mut output, &PlaybackEvent::Loaded);
+
+    let wait_for_position = |player: &Player, output: &mut MixerSource, target: f64| {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while player.snapshot().position < target {
+            assert!(
+                Instant::now() < deadline,
+                "position stalled at {}",
+                player.snapshot().position
+            );
+            output.by_ref().take(512).for_each(drop);
+            let _ = player.drain();
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait_for_position(&player, &mut output, 0.15);
+    let before_seek = player.snapshot().position;
+    assert!(
+        (0.15..0.35).contains(&before_seek),
+        "checkpoint {before_seek}"
+    );
+    player.command(PlayerCommand::Speed(1.)).unwrap();
+    wait_for_position(&player, &mut output, 0.3);
+    let after_switch = player.snapshot().position;
+    assert!(
+        (0.3..0.5).contains(&after_switch),
+        "1x transition {after_switch}"
+    );
+    player.command(PlayerCommand::Speed(1.5)).unwrap();
+    player.command(PlayerCommand::Seek(1.)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !player.snapshot().seeking {
+        assert!(Instant::now() < deadline);
+        let _ = player.drain();
+        thread::sleep(Duration::from_millis(1));
+    }
+    wait_for_position(&player, &mut output, 1.15);
+    let after_seek = player.snapshot().position;
+    assert!(
+        (1.15..1.35).contains(&after_seek),
+        "seek position {after_seek}"
+    );
+}
+
 fn player(scheduler: &Scheduler) -> (Player, MixerSource) {
     let (mixer, output) = rodio::mixer::mixer(
         NonZeroU16::new(1).unwrap(),
@@ -53,7 +151,7 @@ fn output_error_closes_the_stream_and_play_can_retry() {
         let initial_sink = Arc::new(());
         let mut sink = Some(initial_sink.clone());
         let mut attempts = 0;
-        let player = Player::start(Waker::default(), tasks.handle(), move |_, _| {
+        let player = Player::start(Waker::default(), tasks.handle(), false, move |_, _| {
             attempts += 1;
             if attempts == 2 {
                 return Err("device unavailable".into());
@@ -127,13 +225,287 @@ fn output_error_closes_the_stream_and_play_can_retry() {
 }
 
 #[test]
+fn failed_initial_device_open_can_retry_on_the_next_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    constant_wav(&path, 48_000, 1, 48_000, 8192);
+    let tasks = Scheduler::new();
+    let (_outputs, outputs) = mpsc::channel();
+    let attempts = Arc::new(AtomicU64::new(0));
+    let open_attempts = attempts.clone();
+    let player = Player::start(Waker::default(), tasks.handle(), true, move |_, _| {
+        if open_attempts.fetch_add(1, Relaxed) == 0 {
+            return Err("device unavailable".into());
+        }
+        let format = (1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        _outputs.send(source).unwrap();
+        Ok((mixer, format, ()))
+    })
+    .unwrap();
+    let load = || {
+        player
+            .command(PlayerCommand::Load {
+                path: path.display().to_string(),
+                start_ms: 0,
+            })
+            .unwrap();
+    };
+    load();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut failed = false;
+    while Instant::now() < deadline && !failed {
+        failed = player
+            .drain()
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Failed { .. }));
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(failed, "the failed open must be reported against the load");
+    load();
+    let mut output = outputs.recv_timeout(Duration::from_secs(2)).unwrap();
+    events_until(&player, &mut output, &PlaybackEvent::Loaded);
+}
+
+#[test]
+fn timed_out_open_is_reused_by_next_load_and_never_starts_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    constant_wav(&path, 48_000, 1, 48_000, 8192);
+    let tasks = Scheduler::new();
+    let (release, wait) = mpsc::channel();
+    let (output_tx, output_rx) = mpsc::channel();
+    let attempts = Arc::new(AtomicU64::new(0));
+    let opener_attempts = attempts.clone();
+    let player = Player::start(Waker::default(), tasks.handle(), true, move |_, _| {
+        opener_attempts.fetch_add(1, Relaxed);
+        wait.recv().unwrap();
+        let format = (1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        output_tx.send(source).unwrap();
+        Ok((mixer, format, ()))
+    })
+    .unwrap();
+    let load = || {
+        player
+            .command(PlayerCommand::Load {
+                path: path.display().to_string(),
+                start_ms: 0,
+            })
+            .unwrap();
+    };
+    load();
+    let deadline = Instant::now() + OUTPUT_OPEN_TIMEOUT + Duration::from_secs(2);
+    let mut failed = false;
+    while Instant::now() < deadline && !failed {
+        failed = player
+            .drain()
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Failed { .. }));
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(failed, "slow open must report a timeout");
+    release.send(()).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        !player
+            .drain()
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Loaded))
+    );
+    load();
+    let mut output = output_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    events_until(&player, &mut output, &PlaybackEvent::Loaded);
+    assert_eq!(
+        attempts.load(Relaxed),
+        1,
+        "late sink must be reused, not reopened"
+    );
+}
+
+#[test]
+fn load_waits_for_slow_startup_open_and_plays_without_a_second_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    constant_wav(&path, 48_000, 1, 48_000, 8192);
+    let tasks = Scheduler::new();
+    let (release, wait) = mpsc::channel();
+    let (output_tx, output_rx) = mpsc::channel();
+    let player = Player::start(Waker::default(), tasks.handle(), true, move |_, _| {
+        wait.recv().unwrap();
+        let format = (1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        output_tx.send(source).unwrap();
+        Ok((mixer, format, ()))
+    })
+    .unwrap();
+    player
+        .command(PlayerCommand::Load {
+            path: path.display().to_string(),
+            start_ms: 0,
+        })
+        .unwrap();
+    thread::sleep(Duration::from_secs(6));
+    assert!(
+        player.drain().is_empty(),
+        "the pending load must not fail at five seconds"
+    );
+    release.send(()).unwrap();
+    let mut output = output_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    events_until(&player, &mut output, &PlaybackEvent::Loaded);
+    assert!(
+        player.drain().is_empty(),
+        "startup load must not require a second Play"
+    );
+}
+
+#[test]
+fn stop_during_startup_open_cancels_the_queued_load_without_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    constant_wav(&path, 48_000, 1, 48_000, 8192);
+    let tasks = Scheduler::new();
+    let (release, wait) = mpsc::channel();
+    let (output_tx, output_rx) = mpsc::channel();
+    let player = Player::start(Waker::default(), tasks.handle(), true, move |_, _| {
+        wait.recv().unwrap();
+        let format = (1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        output_tx.send(source).unwrap();
+        Ok((mixer, format, ()))
+    })
+    .unwrap();
+    player
+        .command(PlayerCommand::Load {
+            path: path.display().to_string(),
+            start_ms: 0,
+        })
+        .unwrap();
+    let started = Instant::now();
+    player.command(PlayerCommand::Stop).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(100));
+    thread::sleep(Duration::from_millis(50));
+    release.send(()).unwrap();
+    let mut output = output_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    output.by_ref().take(512).for_each(drop);
+    assert!(
+        !player
+            .drain()
+            .iter()
+            .any(|event| matches!(event, PlaybackEvent::Loaded))
+    );
+    player
+        .command(PlayerCommand::Load {
+            path: path.display().to_string(),
+            start_ms: 0,
+        })
+        .unwrap();
+    events_until(&player, &mut output, &PlaybackEvent::Loaded);
+}
+
+#[test]
+fn seek_during_startup_open_keeps_the_queued_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tone.wav");
+    constant_wav(&path, 48_000, 1, 96_000, 8192);
+    let tasks = Scheduler::new();
+    let (release, wait) = mpsc::channel();
+    let (output_tx, output_rx) = mpsc::channel();
+    let player = Player::start(Waker::default(), tasks.handle(), true, move |_, _| {
+        wait.recv().unwrap();
+        let format = (1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        output_tx.send(source).unwrap();
+        Ok((mixer, format, ()))
+    })
+    .unwrap();
+    player
+        .command(PlayerCommand::Load {
+            path: path.display().to_string(),
+            start_ms: 0,
+        })
+        .unwrap();
+    player.command(PlayerCommand::Seek(0.5)).unwrap();
+    release.send(()).unwrap();
+    let mut output = output_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while player.snapshot().position < 0.45 || player.is_idle() {
+        assert!(Instant::now() < deadline, "seeked load did not start");
+        output.by_ref().take(512).for_each(drop);
+        let _ = player.drain();
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn latest_load_during_startup_open_replaces_the_cancelled_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let first_path = dir.path().join("first.wav");
+    let latest_path = dir.path().join("latest.wav");
+    constant_wav(&first_path, 48_000, 1, 96_000, 8192);
+    constant_wav(&latest_path, 48_000, 1, 48_000, 8192);
+    let tasks = Scheduler::new();
+    let (release, wait) = mpsc::channel();
+    let (output_tx, output_rx) = mpsc::channel();
+    let player = Player::start(Waker::default(), tasks.handle(), true, move |_, _| {
+        wait.recv().unwrap();
+        let format = (1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        output_tx.send(source).unwrap();
+        Ok((mixer, format, ()))
+    })
+    .unwrap();
+    for path in [&first_path, &latest_path] {
+        player
+            .command(PlayerCommand::Load {
+                path: path.display().to_string(),
+                start_ms: 0,
+            })
+            .unwrap();
+    }
+    release.send(()).unwrap();
+    let mut output = output_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    events_until(&player, &mut output, &PlaybackEvent::Loaded);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while (player.snapshot().duration - 1.).abs() > 0.02 {
+        assert!(Instant::now() < deadline, "latest load was not applied");
+        let _ = player.drain();
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn shutdown_during_startup_open_does_not_wait_for_device_open() {
+    let tasks = Scheduler::new();
+    let (release, wait) = mpsc::channel();
+    let mut player = Player::start(Waker::default(), tasks.handle(), true, move |_, _| {
+        wait.recv().unwrap();
+        let format = (1.try_into().unwrap(), 48_000.try_into().unwrap());
+        let (mixer, _) = rodio::mixer::mixer(format.0, format.1);
+        Ok((mixer, format, ()))
+    })
+    .unwrap();
+    player
+        .command(PlayerCommand::Load {
+            path: "ignored.wav".into(),
+            start_ms: 0,
+        })
+        .unwrap();
+    let started = Instant::now();
+    player.shutdown(Duration::from_millis(100)).unwrap();
+    assert!(started.elapsed() < Duration::from_millis(100));
+    release.send(()).unwrap();
+}
+
+#[test]
 fn invalidated_output_resumes_once_with_the_current_position_and_controls() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tone.wav");
     constant_wav(&path, 48_000, 1, 96_000, 12_000);
     let tasks = Scheduler::new();
     let (mixers, output) = mpsc::channel();
-    let player = Player::start(Waker::default(), tasks.handle(), move |_, id| {
+    let player = Player::start(Waker::default(), tasks.handle(), false, move |_, id| {
         let format = (
             1.try_into().unwrap(),
             if id == 0 { 48_000 } else { 44_100 }.try_into().unwrap(),
