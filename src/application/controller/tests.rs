@@ -19,9 +19,14 @@ fn desktop_error_diagnostic_redacts_error_payloads() {
         message: "chat 987 at /private/path".into(),
     };
     let record = desktop_error_diagnostic("telegram", "message_link", &telegram).unwrap();
-    assert!(record.ends_with("error_kind=telegram telegram_code=404"));
-    assert!(!record.contains("987"));
-    assert!(!record.contains("private"));
+    let (timestamp, fields) = record.split_once(' ').unwrap();
+    let (name, value) = timestamp.split_once('=').unwrap();
+    assert_eq!(name, "timestamp_unix_ms");
+    assert!(value.parse::<u128>().is_ok());
+    assert_eq!(
+        fields,
+        "component=telegram operation=message_link outcome=failed error_kind=telegram telegram_code=404"
+    );
     assert!(
         desktop_error_diagnostic(
             "application",
