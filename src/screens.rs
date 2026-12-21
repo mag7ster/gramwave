@@ -207,6 +207,7 @@ fn search_field(
     hint: String,
     mut active: Option<&mut bool>,
 ) -> Option<egui::Response> {
+    const CLOSE_BUTTON_SIZE: f32 = 28.;
     let (rect, field) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.), egui::Sense::CLICK);
     #[cfg(test)]
@@ -219,7 +220,7 @@ fn search_field(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row.spacing_mut().item_spacing.x = 6.;
-    row.spacing_mut().button_padding = egui::Vec2::splat(7.);
+    row.spacing_mut().button_padding = egui::Vec2::splat(6.);
     row.add(Icon::Search.image(p.muted, 18.));
     if let Some(active) = active.as_deref_mut().filter(|active| !**active) {
         row.weak(hint);
@@ -241,7 +242,7 @@ fn search_field(
         }
         return Some(trigger);
     }
-    let width = (row.available_width() - 30. - row.spacing().item_spacing.x).max(0.);
+    let width = (row.available_width() - CLOSE_BUTTON_SIZE - row.spacing().item_spacing.x).max(0.);
     let edit = row.add(
         egui::TextEdit::singleline(query)
             .id(egui::Id::new(id))
@@ -263,8 +264,10 @@ fn search_field(
         };
         let close = row.add(
             egui::Button::image(Icon::Close.image(p.muted, 16.).alt_text(&label))
+                .small()
                 .frame_when_inactive(false)
-                .min_size(egui::vec2(30., 36.)),
+                .corner_radius(4)
+                .min_size(egui::Vec2::splat(CLOSE_BUTTON_SIZE)),
         );
         let escape = !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))

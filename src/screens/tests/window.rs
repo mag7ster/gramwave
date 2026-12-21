@@ -975,6 +975,30 @@ fn find_chat_uses_text_cursor_before_search_activates() {
 }
 
 #[test]
+fn chat_search_close_button_has_a_compact_square_hover() {
+    let mut h = Harness::new();
+    h.app.pane = WorkspacePane::Library;
+    h.app.set_chat_search_active(true);
+    h.settle();
+    let field: egui::Rect = h
+        .ctx
+        .data(|data| data.get_temp(egui::Id::new(("test-search-rect", "chat-search"))))
+        .unwrap();
+    let center = egui::pos2(field.right() - 22., field.center().y);
+    h.frame(vec![egui::Event::PointerMoved(center)]);
+    let hovered = h.frame(vec![]);
+    assert!(hovered.shapes.iter().any(|painted| {
+        matches!(&painted.shape, egui::Shape::Rect(rect)
+            if rect.rect.size() == egui::Vec2::splat(28.)
+                && rect.rect.center().distance(center) < 1.
+                && rect.fill != egui::Color32::TRANSPARENT)
+    }));
+    h.click(center);
+    assert!(!h.app.chat_search_active);
+    h.app.shutdown_core().unwrap();
+}
+
+#[test]
 fn chat_search_pin_button_toggles_without_closing_search_or_opening_chat() {
     let mut h = Harness::new();
     h.app.pane = WorkspacePane::Library;
