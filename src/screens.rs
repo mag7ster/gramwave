@@ -207,6 +207,7 @@ fn search_field(
     hint: String,
     mut active: Option<&mut bool>,
 ) -> Option<egui::Response> {
+    const SEARCH_CONTENT_HEIGHT: f32 = 36.;
     let (rect, field) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.), egui::Sense::CLICK);
     #[cfg(test)]
@@ -241,7 +242,8 @@ fn search_field(
         }
         return Some(trigger);
     }
-    let width = (row.available_width() - 30. - row.spacing().item_spacing.x).max(0.);
+    let width =
+        (row.available_width() - SEARCH_CONTENT_HEIGHT - row.spacing().item_spacing.x).max(0.);
     let edit = row.add(
         egui::TextEdit::singleline(query)
             .id(egui::Id::new(id))
@@ -250,7 +252,7 @@ fn search_field(
             .margin(egui::Margin::ZERO)
             .vertical_align(egui::Align::Center)
             .desired_width(width)
-            .min_size(egui::vec2(width, 36.)),
+            .min_size(egui::vec2(width, SEARCH_CONTENT_HEIGHT)),
     );
     if field.clicked() {
         edit.request_focus();
@@ -264,7 +266,7 @@ fn search_field(
         let close = row.add(
             egui::Button::image(Icon::Close.image(p.muted, 16.).alt_text(&label))
                 .frame_when_inactive(false)
-                .min_size(egui::vec2(30., 36.)),
+                .min_size(egui::Vec2::splat(SEARCH_CONTENT_HEIGHT)),
         );
         let escape = !egui::Popup::is_any_open(ui.ctx())
             && ui.memory(|m| m.is_above_modal_layer(ui.layer_id()))
